@@ -13,9 +13,12 @@ import { RecipeStore } from "./recipes.js";
 const env = process.env;
 const PORT = Number(env.PORT ?? 3000);
 const TOKEN = env.SOUS_TOKEN ?? "";
-if (TOKEN.length < 16) {
-  console.error("SOUS_TOKEN must be set to a random string of at least 16 characters. See .env.example.");
+if (TOKEN.length < 6) {
+  console.error("SOUS_TOKEN must be set (at least 6 characters). See .env.example.");
   process.exit(1);
+}
+if (TOKEN.length < 16) {
+  console.warn("SOUS_TOKEN is short. Wrong guesses are rate limited, but a long random key is safer.");
 }
 const PUBLIC_URL =
   env.PUBLIC_URL?.replace(/\/+$/, "") ?? (env.RAILWAY_PUBLIC_DOMAIN ? `https://${env.RAILWAY_PUBLIC_DOMAIN}` : undefined);
@@ -30,6 +33,36 @@ const recipes = env.RECIPES_REPO
       wipDir: env.RECIPES_WIP_DIR || "wip",
     })
   : undefined;
+
+// Brute-force guard: after too many wrong keys from one address, refuse that
+// address for a while, even with the right key.
+const MAX_FAILURES = 10;
+const LOCKOUT_MS = 15 * 60_000;
+const failures = new Map<string, { count: number; first: number }>();
+
+function lockedOut(ip: string): boolean {
+  const f = failures.get(ip);
+  if (!f) return false;
+  if (Date.now() - f.first > LOCKOUT_MS) {
+    failures.delete(ip);
+    return false;
+  }
+  return f.count >= MAX_FAILURES;
+}
+
+function recordFailure(ip: string): void {
+  const f = failures.get(ip);
+  if (!f || Date.now() - f.first > LOCKOUT_MS) failures.set(ip, { count: 1, first: Date.now() });
+  else f.count++;
+}
+
+/** Checks a key from a given address, counting failures. */
+function authorize(ip: string, ...candidates: unknown[]): "ok" | "bad" | "locked" {
+  if (lockedOut(ip)) return "locked";
+  if (candidates.some(tokenOk)) return "ok";
+  recordFailure(ip);
+  return "bad";
+}
 
 function tokenOk(candidate: unknown): boolean {
   if (typeof candidate !== "string") return false;
@@ -71,8 +104,12 @@ async function handleMcp(req: Request, res: Response) {
 function mcpAuth(req: Request, res: Response): boolean {
   const header = req.headers.authorization;
   const bearer = header?.startsWith("Bearer ") ? header.slice(7) : undefined;
-  if (tokenOk(req.params.token) || tokenOk(bearer)) return true;
-  res.status(401).json({ jsonrpc: "2.0", error: { code: -32001, message: "Unauthorized" }, id: null });
+  const result = authorize(req.ip ?? "?", req.params.token, bearer);
+  if (result === "ok") return true;
+  const locked = result === "locked";
+  res
+    .status(locked ? 429 : 401)
+    .json({ jsonrpc: "2.0", error: { code: -32001, message: locked ? "Too many attempts" : "Unauthorized" }, id: null });
   return false;
 }
 
@@ -160,8 +197,10 @@ function applyAction(a: Action): void {
 
 wss.on("connection", (ws, req) => {
   const url = new URL(req.url ?? "/", "http://localhost");
-  if (!tokenOk(url.searchParams.get("token"))) {
-    ws.close(4001, "Unauthorized");
+  const forwarded = String(req.headers["x-forwarded-for"] ?? "").split(",")[0].trim();
+  const result = authorize(forwarded || req.socket.remoteAddress || "?", url.searchParams.get("token"));
+  if (result !== "ok") {
+    ws.close(result === "locked" ? 4029 : 4001, result === "locked" ? "Too many attempts" : "Unauthorized");
     return;
   }
   let eyeId: string | undefined;
