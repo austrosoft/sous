@@ -1,0 +1,154 @@
+import { randomUUID } from "node:crypto";
+import type { WebSocket } from "ws";
+
+export interface Frame {
+  /** Base64 JPEG, no data: prefix. */
+  data: string;
+  mimeType: string;
+  width: number;
+  height: number;
+  capturedAt: number;
+}
+
+interface Eye {
+  id: string;
+  name: string;
+  socket: WebSocket;
+  connectedAt: number;
+}
+
+interface Pending {
+  resolve: (f: Frame) => void;
+  reject: (e: Error) => void;
+  timer: NodeJS.Timeout;
+  eyeId: string;
+}
+
+/**
+ * Devices that registered as "eyes". Frames are requested on demand over the
+ * eye's WebSocket and handed straight back to the caller; nothing is stored.
+ */
+export class Cameras {
+  private eyes = new Map<string, Eye>();
+  private pending = new Map<string, Pending>();
+  onChange: () => void = () => {};
+
+  constructor(private readonly timeoutMs = 10_000) {}
+
+  register(socket: WebSocket, requestedName: string): Eye {
+    const name = this.uniqueName(requestedName.trim() || this.defaultName());
+    const eye: Eye = { id: randomUUID(), name, socket, connectedAt: Date.now() };
+    this.eyes.set(eye.id, eye);
+    this.onChange();
+    return eye;
+  }
+
+  unregister(id: string): void {
+    if (!this.eyes.delete(id)) return;
+    for (const [reqId, p] of this.pending) {
+      if (p.eyeId === id) {
+        clearTimeout(p.timer);
+        p.reject(new Error("The camera disconnected before sending a picture."));
+        this.pending.delete(reqId);
+      }
+    }
+    this.onChange();
+  }
+
+  rename(id: string, name: string): string | undefined {
+    const eye = this.eyes.get(id);
+    if (!eye) return undefined;
+    eye.name = this.uniqueName(name.trim() || eye.name, id);
+    this.onChange();
+    return eye.name;
+  }
+
+  list(): { name: string; connectedAt: number }[] {
+    return [...this.eyes.values()].map(({ name, connectedAt }) => ({ name, connectedAt }));
+  }
+
+  private defaultName(): string {
+    let i = 1;
+    while (this.byName(`VID${i}`)) i++;
+    return `VID${i}`;
+  }
+
+  private uniqueName(name: string, selfId?: string): string {
+    let candidate = name;
+    let i = 2;
+    while ([...this.eyes.values()].some((e) => e.id !== selfId && e.name.toLowerCase() === candidate.toLowerCase())) {
+      candidate = `${name} ${i++}`;
+    }
+    return candidate;
+  }
+
+  private byName(name: string): Eye | undefined {
+    const lower = name.toLowerCase();
+    return [...this.eyes.values()].find((e) => e.name.toLowerCase() === lower);
+  }
+
+  resolveEye(name?: string): Eye {
+    const eyes = [...this.eyes.values()];
+    if (!eyes.length) {
+      throw new Error('No cameras connected. On a spare phone, open the Sous page and tap "Make this an eye".');
+    }
+    if (!name) {
+      if (eyes.length === 1) return eyes[0];
+      throw new Error(`Several cameras are connected (${eyes.map((e) => e.name).join(", ")}). Say which one.`);
+    }
+    const eye =
+      this.byName(name) ?? eyes.find((e) => e.name.toLowerCase().includes(name.toLowerCase()));
+    if (!eye) throw new Error(`No camera called "${name}". Connected: ${eyes.map((e) => e.name).join(", ")}.`);
+    return eye;
+  }
+
+  capture(name?: string): Promise<Frame & { camera: string }> {
+    const eye = this.resolveEye(name);
+    const reqId = randomUUID();
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(reqId);
+        reject(
+          new Error(
+            `${eye.name} did not send a picture in time. Its screen may be locked or the Sous page in the background.`,
+          ),
+        );
+      }, this.timeoutMs);
+      this.pending.set(reqId, {
+        eyeId: eye.id,
+        timer,
+        reject,
+        resolve: (f) => resolve({ ...f, camera: eye.name }),
+      });
+      eye.socket.send(JSON.stringify({ type: "capture", reqId }));
+    });
+  }
+
+  /** Called when an eye answers a capture request. */
+  deliver(eyeId: string, msg: { reqId?: unknown; data?: unknown; width?: unknown; height?: unknown; error?: unknown }): void {
+    const reqId = typeof msg.reqId === "string" ? msg.reqId : "";
+    const p = this.pending.get(reqId);
+    if (!p || p.eyeId !== eyeId) return;
+    this.pending.delete(reqId);
+    clearTimeout(p.timer);
+    if (typeof msg.error === "string") {
+      p.reject(new Error(`Camera error: ${msg.error}`));
+      return;
+    }
+    let data = typeof msg.data === "string" ? msg.data : "";
+    const match = /^data:(image\/[a-z]+);base64,/.exec(data);
+    const mimeType = match?.[1] ?? "image/jpeg";
+    if (match) data = data.slice(match[0].length);
+    if (!data) {
+      p.reject(new Error("The camera sent an empty picture."));
+      return;
+    }
+    p.resolve({
+      data,
+      mimeType,
+      width: Number(msg.width) || 0,
+      height: Number(msg.height) || 0,
+      capturedAt: Date.now(),
+    });
+  }
+}

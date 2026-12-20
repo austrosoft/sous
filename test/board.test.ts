@@ -1,0 +1,93 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { Board } from "../src/board.ts";
+import { normalisePath, score, titleOf } from "../src/recipes.ts";
+
+function sample() {
+  const b = new Board();
+  b.load({
+    title: "Pasta",
+    prep: [{ text: "Dice shallots" }, { text: "Grate pecorino", detail: "40 g" }],
+    cook: [{ text: "Boil water" }, { text: "Render guanciale", detail: "hob 6, ~7 min" }],
+  });
+  return b;
+}
+
+test("current step is the first undone step, prep before cook", () => {
+  const b = sample();
+  assert.equal(b.currentStep()?.text, "Dice shallots");
+  b.setDone("current", true);
+  b.setDone("current", true);
+  assert.equal(b.currentStep()?.text, "Boil water");
+});
+
+test("steps can be referenced by id, position or 'current'", () => {
+  const b = sample();
+  const [, second] = b.orderedSteps();
+  assert.equal(b.setDone(second.id, true).text, "Grate pecorino");
+  assert.equal(b.setDone("3", true).text, "Boil water");
+  assert.throws(() => b.setDone("nope", true), /No step/);
+});
+
+test("undo reopens the most recently ticked step", () => {
+  const b = sample();
+  b.setDone("3", true);
+  b.setDone("1", true);
+  assert.equal(b.undoLast()?.text, "Dice shallots");
+  assert.equal(b.undoLast()?.text, "Boil water");
+  assert.equal(b.undoLast(), undefined);
+});
+
+test("added steps land at the end of their section or after a step", () => {
+  const b = sample();
+  b.addSteps("prep", [{ text: "Halve tomatoes" }]);
+  assert.deepEqual(
+    b.orderedSteps().map((s) => s.text),
+    ["Dice shallots", "Grate pecorino", "Halve tomatoes", "Boil water", "Render guanciale"],
+  );
+  b.addSteps("cook", [{ text: "Add wine" }], b.orderedSteps()[4].id);
+  assert.equal(b.orderedSteps()[5].text, "Add wine");
+});
+
+test("timers: add, adjust, dismiss, cancel by label", () => {
+  const b = sample();
+  const t = b.addTimer("Pasta", 600);
+  assert.ok(t.endsAt > Date.now() + 599_000);
+  const adj = b.adjustTimer("pasta", 60);
+  assert.equal(adj.durationSec, 660);
+  b.dismissTimer(t.id);
+  b.cancelTimer("Pas");
+  assert.equal(b.snapshot.timers.length, 0);
+});
+
+test("every change emits a snapshot with a new version", () => {
+  const b = sample();
+  const seen: number[] = [];
+  b.on("change", (s) => seen.push(s.version));
+  b.setDone("current", true);
+  b.addTimer("x", 5);
+  assert.equal(seen.length, 2);
+  assert.ok(seen[1] > seen[0]);
+});
+
+test("describe marks current and done steps", () => {
+  const b = sample();
+  b.setDone("current", true);
+  const text = b.describe();
+  assert.match(text, /\[x\] s\d+: Dice shallots/);
+  assert.match(text, /\[>\] s\d+: Grate pecorino — 40 g/);
+});
+
+test("recipe search needs every word and ranks titles first", () => {
+  assert.equal(score("hungarian duck", "Experiment with Hungarian duck", "x.md", ""), 10);
+  assert.ok(score("duck", "Turkey schnitzel", "t.md", "duck-fat wedges") > 0);
+  assert.equal(score("duck soup", "Duck breast", "d.md", "orange"), 0);
+  assert.ok(score("rosol", "Rosół (Polish chicken soup)", "r.md", "") > 0, "ignores diacritics");
+});
+
+test("paths are normalised and cannot escape the repo", () => {
+  assert.equal(normalisePath("/wip/a.md"), "wip/a.md");
+  assert.throws(() => normalisePath("../secrets.md"));
+  assert.throws(() => normalisePath("wip//a.md"));
+  assert.equal(titleOf("no heading", "wip/my-new_dish.md"), "my new dish");
+});
