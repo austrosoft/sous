@@ -1,0 +1,213 @@
+/**
+ * Recipes live as Markdown files in a GitHub repository. Finished recipes sit
+ * anywhere in the repo; drafts Claude is still working on go in a
+ * work-in-progress folder (default "wip/") until they are promoted.
+ */
+
+export interface RecipeConfig {
+  repo: string; // "owner/name"
+  token?: string;
+  branch?: string;
+  wipDir: string;
+}
+
+export interface RecipeEntry {
+  path: string;
+  title: string;
+  wip: boolean;
+}
+
+interface TreeItem {
+  path: string;
+  type: string;
+  sha: string;
+}
+
+const API = "https://api.github.com";
+
+export class RecipeStore {
+  /** File contents by blob sha; blobs are immutable so this never goes stale. */
+  private blobCache = new Map<string, string>();
+
+  constructor(private readonly cfg: RecipeConfig) {}
+
+  get wipDir(): string {
+    return this.cfg.wipDir.replace(/^\/+|\/+$/g, "");
+  }
+
+  private async gh(path: string, init: RequestInit = {}): Promise<Response> {
+    const headers: Record<string, string> = {
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+      "User-Agent": "sous",
+    };
+    if (this.cfg.token) headers.Authorization = `Bearer ${this.cfg.token}`;
+    if (init.body) headers["Content-Type"] = "application/json";
+    return fetch(`${API}${path}`, { ...init, headers: { ...headers, ...(init.headers as object) } });
+  }
+
+  private async ghJson<T>(path: string, init?: RequestInit): Promise<T> {
+    const res = await this.gh(path, init);
+    if (!res.ok) {
+      const body = await res.text();
+      if (res.status === 404 || res.status === 401) {
+        throw new Error(
+          `GitHub returned ${res.status} for ${this.cfg.repo}. Check RECIPES_REPO and that GITHUB_TOKEN can read it.`,
+        );
+      }
+      throw new Error(`GitHub ${res.status}: ${body.slice(0, 300)}`);
+    }
+    return (await res.json()) as T;
+  }
+
+  private async branch(): Promise<string> {
+    if (this.cfg.branch) return this.cfg.branch;
+    const repo = await this.ghJson<{ default_branch: string }>(`/repos/${this.cfg.repo}`);
+    this.cfg.branch = repo.default_branch;
+    return repo.default_branch;
+  }
+
+  private async tree(): Promise<TreeItem[]> {
+    const branch = await this.branch();
+    const tree = await this.ghJson<{ tree: TreeItem[] }>(
+      `/repos/${this.cfg.repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
+    );
+    return tree.tree.filter((t) => t.type === "blob" && t.path.toLowerCase().endsWith(".md"));
+  }
+
+  private async blob(sha: string): Promise<string> {
+    const cached = this.blobCache.get(sha);
+    if (cached !== undefined) return cached;
+    const blob = await this.ghJson<{ content: string; encoding: string }>(`/repos/${this.cfg.repo}/git/blobs/${sha}`);
+    const text = Buffer.from(blob.content, blob.encoding === "base64" ? "base64" : "utf8").toString("utf8");
+    this.blobCache.set(sha, text);
+    return text;
+  }
+
+  private isWip(path: string): boolean {
+    return path.startsWith(`${this.wipDir}/`);
+  }
+
+  /** List recipes, optionally filtered by a loose search over titles, paths and text. */
+  async list(query?: string): Promise<RecipeEntry[]> {
+    const items = await this.tree();
+    const files = await Promise.all(
+      items.map(async (item) => {
+        const text = await this.blob(item.sha);
+        return { item, text, title: titleOf(text, item.path) };
+      }),
+    );
+    let results = files;
+    if (query?.trim()) {
+      results = files
+        .map((f) => ({ ...f, score: score(query, f.title, f.item.path, f.text) }))
+        .filter((f) => f.score > 0)
+        .sort((a, b) => b.score - a.score);
+    }
+    return results.map((f) => ({ path: f.item.path, title: f.title, wip: this.isWip(f.item.path) }));
+  }
+
+  async get(path: string): Promise<{ path: string; content: string; sha: string }> {
+    const clean = normalisePath(path);
+    const items = await this.tree();
+    const item =
+      items.find((i) => i.path === clean) ??
+      items.find((i) => i.path === `${clean}.md`) ??
+      items.find((i) => i.path === `${this.wipDir}/${clean}`) ??
+      items.find((i) => i.path === `${this.wipDir}/${clean}.md`);
+    if (!item) throw new Error(`No recipe at "${path}". Use list_recipes to find the path.`);
+    return { path: item.path, content: await this.blob(item.sha), sha: item.sha };
+  }
+
+  private async currentSha(path: string): Promise<string | undefined> {
+    const branch = await this.branch();
+    const res = await this.gh(`/repos/${this.cfg.repo}/contents/${encodePath(path)}?ref=${encodeURIComponent(branch)}`);
+    if (res.status === 404) return undefined;
+    if (!res.ok) throw new Error(`GitHub ${res.status}: ${(await res.text()).slice(0, 300)}`);
+    const body = (await res.json()) as { sha?: string };
+    return body.sha;
+  }
+
+  /** Create or update a file and commit it. Returns the commit URL. */
+  async save(path: string, content: string, message: string): Promise<{ path: string; commitUrl: string }> {
+    const clean = normalisePath(path);
+    if (!clean.toLowerCase().endsWith(".md")) throw new Error("Recipe paths must end in .md");
+    const branch = await this.branch();
+    const sha = await this.currentSha(clean);
+    const res = await this.ghJson<{ commit: { html_url: string } }>(
+      `/repos/${this.cfg.repo}/contents/${encodePath(clean)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify({
+          message,
+          content: Buffer.from(content, "utf8").toString("base64"),
+          branch,
+          ...(sha ? { sha } : {}),
+        }),
+      },
+    );
+    return { path: clean, commitUrl: res.commit.html_url };
+  }
+
+  async remove(path: string, message: string): Promise<void> {
+    const clean = normalisePath(path);
+    const branch = await this.branch();
+    const sha = await this.currentSha(clean);
+    if (!sha) return;
+    await this.ghJson(`/repos/${this.cfg.repo}/contents/${encodePath(clean)}`, {
+      method: "DELETE",
+      body: JSON.stringify({ message, sha, branch }),
+    });
+  }
+
+  /** Move a draft out of the WIP folder. Two commits: add new file, delete draft. */
+  async promote(wipPath: string, targetPath?: string): Promise<{ path: string; commitUrl: string }> {
+    const draft = await this.get(wipPath);
+    if (!this.isWip(draft.path)) throw new Error(`${draft.path} is not in ${this.wipDir}/.`);
+    const target = normalisePath(targetPath ?? draft.path.slice(this.wipDir.length + 1));
+    if (this.isWip(target)) throw new Error("The target path must be outside the WIP folder.");
+    const saved = await this.save(target, draft.content, `Add ${target} (promoted from ${draft.path})`);
+    await this.remove(draft.path, `Remove draft ${draft.path} (promoted to ${target})`);
+    return saved;
+  }
+}
+
+export function normalisePath(path: string): string {
+  const clean = path.trim().replace(/\\/g, "/").replace(/^\/+/, "");
+  if (!clean || clean.split("/").some((part) => part === ".." || part === "." || part === "")) {
+    throw new Error(`Invalid path "${path}".`);
+  }
+  return clean;
+}
+
+function encodePath(path: string): string {
+  return path.split("/").map(encodeURIComponent).join("/");
+}
+
+export function titleOf(text: string, path: string): string {
+  const heading = /^#\s+(.+)$/m.exec(text);
+  if (heading) return heading[1].trim();
+  return path.replace(/^.*\//, "").replace(/\.md$/i, "").replace(/[-_]+/g, " ");
+}
+
+function fold(s: string): string {
+  return s.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
+}
+
+/**
+ * Loose match: each query word scores if it (or its first 4+ letters) appears
+ * in the title, path or body. Title hits weigh most.
+ */
+export function score(query: string, title: string, path: string, body: string): number {
+  const t = fold(title);
+  const p = fold(path).replace(/[-_/]/g, " ");
+  const b = fold(body);
+  let total = 0;
+  for (const word of fold(query).split(/\W+/).filter((w) => w.length > 1)) {
+    const stem = word.length > 5 ? word.slice(0, Math.max(4, word.length - 2)) : word;
+    if (t.includes(stem)) total += 5;
+    else if (p.includes(stem)) total += 3;
+    else if (b.includes(stem)) total += 1;
+  }
+  return total;
+}
