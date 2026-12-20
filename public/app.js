@@ -24,6 +24,13 @@ function takeKeyFromUrl() {
   }
 }
 
+function loginMessage(text, isError = true) {
+  const el = $("login-error");
+  el.textContent = text;
+  el.classList.toggle("error", isError);
+  el.hidden = !text;
+}
+
 function key() {
   return localStorage.getItem(KEY_STORE);
 }
@@ -35,7 +42,8 @@ function showScreen(id) {
 $("login-form").addEventListener("submit", (e) => {
   e.preventDefault();
   localStorage.setItem(KEY_STORE, $("login-token").value.trim());
-  $("login-error").hidden = true;
+  loginMessage("Checking…", false);
+  ws?.close();
   connect();
 });
 
@@ -49,22 +57,35 @@ function connect() {
   }
   const proto = location.protocol === "https:" ? "wss" : "ws";
   ws = new WebSocket(`${proto}://${location.host}/ws?token=${encodeURIComponent(key())}`);
+  let opened = false;
   ws.onopen = () => {
+    opened = true;
     reconnectDelay = 500;
+    loginMessage("");
     $("status").classList.add("on");
     if (eye) ws.send(JSON.stringify({ type: "becomeEye", name: eye.name }));
   };
   ws.onmessage = (ev) => handle(JSON.parse(ev.data));
   ws.onclose = (ev) => {
     $("status").classList.remove("on");
+    if (ev.code === 4029) {
+      showScreen("login");
+      loginMessage("Too many wrong keys. Wait 15 minutes and try again.");
+      return;
+    }
     if (ev.code === 4001) {
       localStorage.removeItem(KEY_STORE);
-      $("login-error").hidden = false;
+      loginMessage("That key didn't work. Check SOUS_TOKEN.");
       stopEye(false);
       showScreen("login");
       return;
     }
     $("eye-status").textContent = "Reconnecting…";
+    if (!opened && !state) {
+      // Never got in: say so instead of leaving the sign-in screen silent.
+      showScreen("login");
+      loginMessage("Can't reach Sous right now. Retrying…");
+    }
     setTimeout(connect, reconnectDelay);
     reconnectDelay = Math.min(reconnectDelay * 2, 5000);
   };

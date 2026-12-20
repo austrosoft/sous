@@ -27,7 +27,7 @@ See [`.env.example`](.env.example).
 
 | Variable | Required | What it does |
 |---|---|---|
-| `SOUS_TOKEN` | yes | Shared secret (16+ characters) for the board, cameras and MCP endpoint |
+| `SOUS_TOKEN` | yes | Shared secret (6+ characters, longer is safer) for the board, cameras and MCP endpoint. After 10 wrong tries, an address is locked out for 15 minutes |
 | `PORT` | no | Defaults to 3000 |
 | `PUBLIC_URL` | no | Board URL shown to Claude. On Railway it comes from `RAILWAY_PUBLIC_DOMAIN` |
 | `DATA_DIR` | no | Keeps the board in `board.json` across restarts |
