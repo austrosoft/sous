@@ -118,3 +118,10 @@ test("look asks the eye for a picture and returns it as an image", async () => {
   const after = await call("list_cameras");
   assert.match(after.body.result.content[0].text, /No cameras/);
 });
+
+// Keep last: it locks this address out.
+test("too many wrong keys lock the address out, even for the right key", async () => {
+  for (let i = 0; i < 10; i++) await call("get_board", {}, `wrong-${i}-0123456789abcdef`);
+  const { status } = await call("get_board");
+  assert.equal(status, 429);
+});
