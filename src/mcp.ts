@@ -1,0 +1,360 @@
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import type { Board } from "./board.js";
+import { formatDuration } from "./board.js";
+import type { Cameras } from "./cameras.js";
+import type { RecipeStore } from "./recipes.js";
+
+const INSTRUCTIONS = `Sous gives you a shared kitchen board and camera "eyes" while the user cooks.
+
+The board is a web page the user glances at with wet hands. It shows the current step large, the next two smaller, and timers pinned on top.
+- When a recipe is chosen, call show_recipe with short steps split into "prep" (mise en place) and "cook". Keep each step's text under about 60 characters and put the cue (time, heat, what to look for) in detail.
+- When the user says they finished something, call complete_step. Call get_board if you are unsure where they are; they may have ticked steps on the screen themselves.
+- Set timers with set_timer whenever a step has a duration, and tell the user out loud.
+- When the user asks you to look ("check Stove", "how does this look?"), call look and judge from the picture. Pictures are taken on demand and not stored.
+- Recipes live in a git repo. Use list_recipes and get_recipe to load them. Save new or changed recipes as drafts with save_recipe (they go to the work-in-progress folder) and only promote_recipe when the user is happy with it.`;
+
+const stepInput = z.object({
+  text: z.string().min(1).describe("Short instruction, e.g. 'Dice 2 shallots finely'."),
+  detail: z.string().optional().describe("Cue or quantity, e.g. 'hob 6, ~4 min, until soft and glossy'."),
+});
+
+function text(t: string) {
+  return { content: [{ type: "text" as const, text: t }] };
+}
+
+function fail(err: unknown) {
+  return { content: [{ type: "text" as const, text: err instanceof Error ? err.message : String(err) }], isError: true };
+}
+
+async function attempt(fn: () => Promise<ReturnType<typeof text>> | ReturnType<typeof text>) {
+  try {
+    return await fn();
+  } catch (err) {
+    return fail(err);
+  }
+}
+
+export interface Deps {
+  board: Board;
+  cameras: Cameras;
+  recipes?: RecipeStore;
+  publicUrl?: string;
+}
+
+export function createMcpServer({ board, cameras, recipes, publicUrl }: Deps): McpServer {
+  const server = new McpServer({ name: "sous", version: "0.1.0" }, { instructions: INSTRUCTIONS });
+  const readOnly = { readOnlyHint: true, openWorldHint: false };
+
+  // ---- Board -------------------------------------------------------------
+
+  server.registerTool(
+    "get_board",
+    {
+      title: "Get board",
+      description: "Show what is on the kitchen board: recipe, steps with ids and done state, current step, timers.",
+      annotations: readOnly,
+    },
+    async () => text(board.describe() + (publicUrl ? `\n\nBoard page: ${publicUrl}` : "")),
+  );
+
+  server.registerTool(
+    "show_recipe",
+    {
+      title: "Show recipe on board",
+      description:
+        "Replace the board with a recipe's steps. Split into prep (mise en place) and cook steps, in order. Existing timers are kept.",
+      inputSchema: {
+        title: z.string().min(1),
+        recipe_path: z.string().optional().describe("Path in the recipes repo, if the recipe came from there."),
+        prep: z.array(stepInput).default([]),
+        cook: z.array(stepInput).default([]),
+      },
+    },
+    async ({ title, recipe_path, prep, cook }) =>
+      attempt(() => {
+        board.load({ title, recipePath: recipe_path, prep, cook });
+        return text(`Board now shows "${title}".\n\n${board.describe()}`);
+      }),
+  );
+
+  server.registerTool(
+    "complete_step",
+    {
+      title: "Tick off step",
+      description: 'Mark a step done. Use "current" for the step the user is on.',
+      inputSchema: { step: z.string().default("current").describe('Step id like "s4", or "current".') },
+    },
+    async ({ step }) =>
+      attempt(() => {
+        const s = board.setDone(step, true);
+        const next = board.currentStep();
+        return text(`Done: ${s.text}.\n${next ? `Now: ${next.text}${next.detail ? ` (${next.detail})` : ""}` : "All steps done."}`);
+      }),
+  );
+
+  server.registerTool(
+    "reopen_step",
+    {
+      title: "Un-tick step",
+      description: 'Mark a step not done again. Use "last" to undo the most recent tick.',
+      inputSchema: { step: z.string().default("last") },
+    },
+    async ({ step }) =>
+      attempt(() => {
+        const s = step === "last" ? board.undoLast() : board.setDone(step, false);
+        return text(s ? `Reopened: ${s.text}` : "Nothing to undo.");
+      }),
+  );
+
+  server.registerTool(
+    "add_steps",
+    {
+      title: "Add steps",
+      description: "Add steps to the board, at the end of a section or right after a given step.",
+      inputSchema: {
+        section: z.enum(["prep", "cook"]),
+        steps: z.array(stepInput).min(1),
+        after: z.string().optional().describe('Insert after this step id (or "current").'),
+      },
+    },
+    async ({ section, steps, after }) =>
+      attempt(() => {
+        const created = board.addSteps(section, steps, after);
+        return text(`Added ${created.map((s) => `${s.id} "${s.text}"`).join(", ")}.`);
+      }),
+  );
+
+  server.registerTool(
+    "edit_step",
+    {
+      title: "Edit step",
+      description: "Change a step's text or detail, e.g. when the plan changes mid-cook.",
+      inputSchema: {
+        step: z.string(),
+        text: z.string().optional(),
+        detail: z.string().nullable().optional().describe("New detail; null removes it."),
+      },
+    },
+    async ({ step, text: t, detail }) =>
+      attempt(() => {
+        const s = board.editStep(step, { text: t, detail });
+        return text(`Updated ${s.id}: ${s.text}${s.detail ? ` — ${s.detail}` : ""}`);
+      }),
+  );
+
+  server.registerTool(
+    "remove_step",
+    {
+      title: "Remove step",
+      description: "Delete a step from the board.",
+      inputSchema: { step: z.string() },
+    },
+    async ({ step }) =>
+      attempt(() => {
+        const s = board.removeStep(step);
+        return text(`Removed: ${s.text}`);
+      }),
+  );
+
+  server.registerTool(
+    "clear_board",
+    { title: "Clear board", description: "Remove the recipe and all steps. Timers are kept." },
+    async () =>
+      attempt(() => {
+        board.clear();
+        return text("Board cleared.");
+      }),
+  );
+
+  // ---- Timers ------------------------------------------------------------
+
+  server.registerTool(
+    "set_timer",
+    {
+      title: "Set timer",
+      description: "Start a countdown on the board. It rings on every screen when it ends.",
+      inputSchema: {
+        label: z.string().describe('What it is for, e.g. "Pasta" or "Flip duck".'),
+        minutes: z.number().min(0).default(0),
+        seconds: z.number().min(0).default(0),
+      },
+    },
+    async ({ label, minutes, seconds }) =>
+      attempt(() => {
+        const total = minutes * 60 + seconds;
+        if (total < 1) throw new Error("A timer needs at least one second.");
+        const t = board.addTimer(label, total);
+        return text(`Timer ${t.id} "${t.label}" set for ${formatDuration(total)}.`);
+      }),
+  );
+
+  server.registerTool(
+    "adjust_timer",
+    {
+      title: "Adjust timer",
+      description: "Add time to a timer (negative to take time off). Also restarts a timer that already rang.",
+      inputSchema: {
+        timer: z.string().describe("Timer id or label."),
+        minutes: z.number().default(0),
+        seconds: z.number().default(0),
+      },
+    },
+    async ({ timer, minutes, seconds }) =>
+      attempt(() => {
+        const t = board.adjustTimer(timer, minutes * 60 + seconds);
+        return text(`Timer "${t.label}" now has ${formatDuration((t.endsAt - Date.now()) / 1000)} left.`);
+      }),
+  );
+
+  server.registerTool(
+    "cancel_timer",
+    {
+      title: "Cancel timer",
+      description: "Stop and remove a timer, including one that is ringing.",
+      inputSchema: { timer: z.string().describe("Timer id or label.") },
+    },
+    async ({ timer }) =>
+      attempt(() => {
+        const t = board.cancelTimer(timer);
+        return text(`Cancelled timer "${t.label}".`);
+      }),
+  );
+
+  // ---- Cameras -----------------------------------------------------------
+
+  server.registerTool(
+    "list_cameras",
+    {
+      title: "List cameras",
+      description: "List the camera eyes that are connected right now.",
+      annotations: readOnly,
+    },
+    async () => {
+      const list = cameras.list();
+      if (!list.length) return text('No cameras connected. On a spare phone, open the Sous page and tap "Make this an eye".');
+      return text(`Connected cameras: ${list.map((c) => c.name).join(", ")}`);
+    },
+  );
+
+  server.registerTool(
+    "look",
+    {
+      title: "Look through a camera",
+      description:
+        "Take one picture with a camera eye and see it. Use when the user asks you to check something. The picture is not stored.",
+      inputSchema: {
+        camera: z.string().optional().describe("Camera name, e.g. Stove. Optional when only one is connected."),
+      },
+      annotations: readOnly,
+    },
+    async ({ camera }) => {
+      try {
+        const frame = await cameras.capture(camera);
+        return {
+          content: [
+            { type: "image" as const, data: frame.data, mimeType: frame.mimeType },
+            {
+              type: "text" as const,
+              text: `From ${frame.camera} at ${new Date(frame.capturedAt).toISOString()} (${frame.width}x${frame.height}).`,
+            },
+          ],
+        };
+      } catch (err) {
+        return fail(err);
+      }
+    },
+  );
+
+  // ---- Recipes -----------------------------------------------------------
+
+  if (!recipes) return server;
+
+  server.registerTool(
+    "list_recipes",
+    {
+      title: "List recipes",
+      description: "List recipe files in the recipes repo, with an optional loose search (title, path and text).",
+      inputSchema: { query: z.string().optional() },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ query }) =>
+      attempt(async () => {
+        const list = await recipes.list(query);
+        if (!list.length) return text(query ? `No recipes match "${query}".` : "The recipes repo has no Markdown files.");
+        return text(list.map((r) => `- ${r.title} — ${r.path}${r.wip ? " (draft)" : ""}`).join("\n"));
+      }),
+  );
+
+  server.registerTool(
+    "get_recipe",
+    {
+      title: "Read recipe",
+      description: "Read a recipe file from the recipes repo.",
+      inputSchema: { path: z.string().describe("Path from list_recipes.") },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ path }) =>
+      attempt(async () => {
+        const r = await recipes.get(path);
+        return text(`# File: ${r.path}\n\n${r.content}`);
+      }),
+  );
+
+  server.registerTool(
+    "save_recipe",
+    {
+      title: "Save recipe",
+      description: `Commit a recipe as Markdown. By default it goes to the work-in-progress folder ("${recipes.wipDir}/") as a draft. Use folder "main" only to update an existing finished recipe the user asked you to change.`,
+      inputSchema: {
+        filename: z.string().describe('e.g. "hungarian-duck.md". May include subfolders.'),
+        content: z.string().min(1),
+        folder: z.enum(["wip", "main"]).default("wip"),
+        message: z.string().optional().describe("Commit message."),
+      },
+    },
+    async ({ filename, content, folder, message }) =>
+      attempt(async () => {
+        const name = filename.replace(new RegExp(`^/?${recipes.wipDir}/`), "");
+        const path = folder === "wip" ? `${recipes.wipDir}/${name}` : name;
+        const r = await recipes.save(path, content, message ?? `Update ${path}`);
+        return text(`Saved ${r.path}. Commit: ${r.commitUrl}`);
+      }),
+  );
+
+  server.registerTool(
+    "promote_recipe",
+    {
+      title: "Promote draft recipe",
+      description: "Move a draft out of the work-in-progress folder into the main recipe collection.",
+      inputSchema: {
+        path: z.string().describe("Draft path, e.g. wip/hungarian-duck.md"),
+        target: z.string().optional().describe("New path; defaults to the same filename at the top level."),
+      },
+    },
+    async ({ path, target }) =>
+      attempt(async () => {
+        const r = await recipes.promote(path, target);
+        return text(`Promoted to ${r.path}. Commit: ${r.commitUrl}`);
+      }),
+  );
+
+  server.registerTool(
+    "delete_recipe",
+    {
+      title: "Delete recipe",
+      description:
+        "Delete a recipe file (it stays in git history). Use to discard a draft, or only when the user explicitly asks to delete a finished recipe.",
+      inputSchema: { path: z.string(), message: z.string().optional() },
+      annotations: { destructiveHint: true },
+    },
+    async ({ path, message }) =>
+      attempt(async () => {
+        const r = await recipes.get(path);
+        await recipes.remove(r.path, message ?? `Remove ${r.path}`);
+        return text(`Deleted ${r.path}.`);
+      }),
+  );
+
+  return server;
+}
