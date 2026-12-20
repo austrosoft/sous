@@ -72,7 +72,9 @@ export class RecipeStore {
     const tree = await this.ghJson<{ tree: TreeItem[] }>(
       `/repos/${this.cfg.repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
     );
-    return tree.tree.filter((t) => t.type === "blob" && t.path.toLowerCase().endsWith(".md"));
+    return tree.tree.filter(
+      (t) => t.type === "blob" && t.path.toLowerCase().endsWith(".md") && !/(^|\/)readme\.md$/i.test(t.path),
+    );
   }
 
   private async blob(sha: string): Promise<string> {
@@ -191,7 +193,15 @@ export function titleOf(text: string, path: string): string {
 }
 
 function fold(s: string): string {
-  return s.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
+  // NFD strips most accents; a few letters (ł, ø, ß…) have no decomposition.
+  return s
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLowerCase()
+    .replace(/ł/g, "l")
+    .replace(/ø/g, "o")
+    .replace(/ß/g, "ss")
+    .replace(/đ/g, "d");
 }
 
 /**
@@ -208,6 +218,7 @@ export function score(query: string, title: string, path: string, body: string):
     if (t.includes(stem)) total += 5;
     else if (p.includes(stem)) total += 3;
     else if (b.includes(stem)) total += 1;
+    else return 0; // every word has to appear somewhere
   }
   return total;
 }

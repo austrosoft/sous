@@ -150,7 +150,7 @@ function render() {
 
   const next = $("next");
   next.replaceChildren(
-    ...remaining.slice(1, 3).map((s) => {
+    ...remaining.slice(1, 5).map((s) => {
       const li = document.createElement("li");
       if (s.section !== current?.section) {
         const sec = document.createElement("span");
@@ -176,9 +176,29 @@ function render() {
   $("done-btn").dataset.step = current?.id ?? "";
   $("undo-btn").disabled = !steps.some((s) => s.done);
 
+  fitCurrent();
   if (!$("steps-sheet").hidden) renderStepsList();
   renderTimers();
 }
+
+// Long steps shrink until they fit the card, so nothing needs scrolling.
+function fitCurrent() {
+  const card = $("current");
+  const text = $("current-text");
+  const detail = $("current-detail");
+  text.style.fontSize = "";
+  detail.style.fontSize = "";
+  let scale = 1;
+  const base = parseFloat(getComputedStyle(text).fontSize);
+  const baseDetail = parseFloat(getComputedStyle(detail).fontSize);
+  while (card.scrollHeight > card.clientHeight + 1 && scale > 0.4) {
+    scale -= 0.05;
+    text.style.fontSize = `${base * scale}px`;
+    detail.style.fontSize = `${Math.max(16, baseDetail * scale)}px`;
+  }
+}
+
+window.addEventListener("resize", fitCurrent);
 
 function renderStepsList() {
   const steps = orderedSteps();

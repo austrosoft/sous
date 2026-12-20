@@ -339,5 +339,22 @@ export function createMcpServer({ board, cameras, recipes, publicUrl }: Deps): M
       }),
   );
 
+  server.registerTool(
+    "delete_recipe",
+    {
+      title: "Delete recipe",
+      description:
+        "Delete a recipe file (it stays in git history). Use to discard a draft, or only when the user explicitly asks to delete a finished recipe.",
+      inputSchema: { path: z.string(), message: z.string().optional() },
+      annotations: { destructiveHint: true },
+    },
+    async ({ path, message }) =>
+      attempt(async () => {
+        const r = await recipes.get(path);
+        await recipes.remove(r.path, message ?? `Remove ${r.path}`);
+        return text(`Deleted ${r.path}.`);
+      }),
+  );
+
   return server;
 }

@@ -1,0 +1,93 @@
+# Sous
+
+A cooking companion for Claude. Sous gives Claude a **shared kitchen board** you can glance at with wet hands, and **camera "eyes"** it can look through when you ask.
+
+- **Board:** a phone- and tablet-friendly web page that shows the current step large, the next steps smaller, and timers pinned to the top. It's dark, has big text, and fits on one screen with no scrolling. Tap **Done** to tick a step, or let Claude tick it. Every open screen stays in sync.
+- **Eyes:** open the same page on a spare phone, tap **Eye**, name it (for example *Stove*), and prop it up. When you say "Claude, check Stove", Claude takes one picture and judges it. Pictures are taken only on request and are never stored.
+- **Timers:** set them on the board or by voice through Claude. They ring and flash on every screen.
+- **Recipes (optional):** Claude reads Markdown recipes from a GitHub repository, saves drafts to a `wip/` folder, and promotes them when you're happy with them.
+
+It's a single Node server that hosts an MCP endpoint (for Claude), the web page, and a WebSocket that keeps screens in sync.
+
+## Run it
+
+```sh
+npm install
+cp .env.example .env   # set SOUS_TOKEN at least
+npm run dev            # or: npm run build && npm start
+```
+
+Open `http://localhost:3000` and enter your `SOUS_TOKEN` (the "kitchen key"). You can also open `https://your-host/#k=YOUR_TOKEN` once, for example from a QR code. The key stays in the browser, and the part after `#` is never sent to the server.
+
+Camera access needs HTTPS (or `localhost`), so use a deployed URL for the eye phone.
+
+### Configuration
+
+See [`.env.example`](.env.example).
+
+| Variable | Required | What it does |
+|---|---|---|
+| `SOUS_TOKEN` | yes | Shared secret (16+ characters) for the board, cameras and MCP endpoint |
+| `PORT` | no | Defaults to 3000 |
+| `PUBLIC_URL` | no | Board URL shown to Claude. On Railway it comes from `RAILWAY_PUBLIC_DOMAIN` |
+| `DATA_DIR` | no | Keeps the board in `board.json` across restarts |
+| `RECIPES_REPO` | no | `owner/name` of a GitHub repository with Markdown recipes. Without it, the recipe tools are off |
+| `GITHUB_TOKEN` | for private repos or saving | Fine-grained token limited to that repository, with **Contents: Read and write** |
+| `RECIPES_BRANCH` | no | Defaults to the repository's default branch |
+| `RECIPES_WIP_DIR` | no | Drafts folder, default `wip` |
+
+### Deploy on Railway
+
+1. Create a service from this repository. `railway.json` sets the build, start and health check.
+2. Set `SOUS_TOKEN` (and the recipe variables if you want them).
+3. Generate a domain.
+
+Railway runs one instance, and Sous keeps the board in memory (plus `DATA_DIR`), so don't scale it beyond one replica.
+
+## Connect Claude
+
+In Claude, go to **Settings → Connectors → Add custom connector** and use:
+
+```
+https://your-host/mcp/YOUR_SOUS_TOKEN
+```
+
+The token in the path is the authentication, so treat this URL like a password. Clients that can send headers can use `https://your-host/mcp` with `Authorization: Bearer YOUR_SOUS_TOKEN` instead.
+
+### Tools
+
+| Tool | What it does |
+|---|---|
+| `get_board` | Shows the recipe, the steps (with ids and done state), the current step and the timers |
+| `show_recipe` | Replaces the board with a title plus `prep` (mise en place) and `cook` steps |
+| `complete_step` / `reopen_step` | Ticks a step or un-ticks one (`current`, `last`, an id, or a position) |
+| `add_steps` / `edit_step` / `remove_step` | Changes the plan mid-cook |
+| `clear_board` | Empties the board |
+| `set_timer` / `adjust_timer` / `cancel_timer` | Manages timers |
+| `list_cameras` | Lists the connected eyes |
+| `look` | Takes one picture with an eye and returns it to Claude |
+| `list_recipes` / `get_recipe` | Finds (with a loose search) and reads recipes in the repository |
+| `save_recipe` | Commits a recipe, to `wip/` by default |
+| `promote_recipe` | Moves a draft out of `wip/` |
+| `delete_recipe` | Deletes a file (it stays in git history) |
+
+A typical session: "Let's make the Hungarian duck." Claude calls `get_recipe` and then `show_recipe`, and the board fills. "Done with the shallots." Claude calls `complete_step`. "Check Stove, how's the sear?" Claude calls `look`, says it needs another minute, and calls `set_timer`.
+
+## Tips for the eye phone
+
+- Keep the Sous page open in the foreground. It asks the screen to stay on, but if the phone locks anyway, turn off Auto-Lock while cooking.
+- **Flip** switches between the front and back cameras. **Rename** changes the name Claude uses.
+- If you reload the page, it comes back as the same eye.
+
+## Development
+
+```sh
+npm test          # unit and integration tests
+npm run typecheck
+```
+
+`src/board.ts` is the board state, `src/cameras.ts` is the eye registry and on-demand capture, `src/recipes.ts` is the GitHub-backed recipe store, `src/mcp.ts` holds the MCP tools, and `src/index.ts` is the HTTP, WebSocket and auth layer. The UI is plain HTML, CSS and JS in `public/` with no build step.
+
+## License
+
+MIT
