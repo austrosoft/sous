@@ -30,9 +30,63 @@
       <div id="timers" class="timers"></div>
 
       <main class="main">
-        <div class="meta">
-          <span id="recipe-title" class="recipe-title"></span>
-          <span id="progress" class="progress"></span>
+        <div class="chef-bar">
+          <div id="chef" class="chef idle" aria-hidden="true">
+            <svg viewBox="0 0 120 132">
+              <g class="c-body">
+                <path d="M20 132 C22 106 38 97 60 97 C82 97 98 106 100 132 Z" fill="#f4f1ea" />
+                <path d="M60 99 V132" stroke="#d9d3c6" stroke-width="2" />
+                <circle cx="52" cy="114" r="2.4" fill="#c9c3b6" /><circle cx="52" cy="125" r="2.4" fill="#c9c3b6" />
+                <path d="M44 98 L76 98 L60 113 Z" fill="#e5553b" />
+                <g class="c-head">
+                  <ellipse cx="32.5" cy="74" rx="5" ry="6.5" fill="#f4c094" />
+                  <ellipse cx="87.5" cy="74" rx="5" ry="6.5" fill="#f4c094" />
+                  <ellipse cx="60" cy="72" rx="27" ry="27" fill="#ffd8ae" />
+                  <g class="c-hat">
+                    <circle cx="41" cy="31" r="14" fill="#fff" />
+                    <circle cx="79" cy="31" r="14" fill="#fff" />
+                    <circle cx="60" cy="22" r="17" fill="#fff" />
+                    <rect x="34" y="28" width="52" height="20" fill="#fff" />
+                    <rect x="34" y="42" width="52" height="11" rx="3" fill="#ece7dc" />
+                    <path d="M47 30 V42 M60 26 V42 M73 30 V42" stroke="#e6e0d4" stroke-width="2" stroke-linecap="round" />
+                  </g>
+                  <g class="c-eyes-open">
+                    <ellipse cx="49" cy="69" rx="3.8" ry="4.8" fill="#2a1d14" />
+                    <ellipse cx="71" cy="69" rx="3.8" ry="4.8" fill="#2a1d14" />
+                    <circle cx="50.3" cy="67.4" r="1.3" fill="#fff" /><circle cx="72.3" cy="67.4" r="1.3" fill="#fff" />
+                  </g>
+                  <g class="c-eyes-happy" fill="none" stroke="#2a1d14" stroke-width="3" stroke-linecap="round">
+                    <path d="M44 71 Q49 64 54 71" /><path d="M66 71 Q71 64 76 71" />
+                  </g>
+                  <circle cx="41" cy="80" r="5" fill="#ff8f7a" opacity="0.45" />
+                  <circle cx="79" cy="80" r="5" fill="#ff8f7a" opacity="0.45" />
+                  <path class="c-mustache" d="M60 80 C56 75 47 75 44 81 C48 80 53 83 60 81 C67 83 72 80 76 81 C73 75 64 75 60 80 Z" fill="#7a5034" />
+                  <path class="c-smile" d="M53 86 Q60 92 67 86" fill="none" stroke="#2a1d14" stroke-width="2.6" stroke-linecap="round" />
+                  <ellipse class="c-mouth-o" cx="60" cy="88" rx="3.6" ry="4.6" fill="#2a1d14" />
+                </g>
+                <g class="c-pad">
+                  <g transform="rotate(-10 96 112)">
+                    <rect x="82" y="98" width="28" height="30" rx="3" fill="#fff8e6" />
+                    <path d="M87 106 H105 M87 112 H105 M87 118 H99" stroke="#d6cdb8" stroke-width="2" stroke-linecap="round" />
+                  </g>
+                  <g class="c-pencil">
+                    <rect x="94" y="84" width="6" height="26" rx="1.5" fill="#f5b83d" transform="rotate(28 97 97)" />
+                    <path d="M102.5 108.5 L106 116 L99.6 111.5 Z" fill="#2a1d14" />
+                  </g>
+                </g>
+              </g>
+              <g class="c-sparkles" fill="#f5b83d">
+                <path d="M14 30 l3 7 7 3 -7 3 -3 7 -3 -7 -7 -3 7 -3z" />
+                <path d="M104 18 l2 5 5 2 -5 2 -2 5 -2 -5 -5 -2 5 -2z" />
+                <path d="M108 60 l2 4 4 2 -4 2 -2 4 -2 -4 -4 -2 4 -2z" />
+              </g>
+            </svg>
+          </div>
+          <div id="bubble" class="bubble" hidden><span id="bubble-text"></span></div>
+          <div class="meta">
+            <span id="recipe-title" class="recipe-title"></span>
+            <span id="progress" class="progress"></span>
+          </div>
         </div>
 
         <div id="current" class="current">
@@ -40,6 +94,7 @@
           <div id="current-section" class="section-label"></div>
           <div id="current-text" class="current-text"></div>
           <div id="current-detail" class="current-detail"></div>
+          <svg id="tick" class="tick" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="44" /><path d="M29 52 L44 67 L72 36" /></svg>
         </div>
 
         <ol id="next" class="next"></ol>

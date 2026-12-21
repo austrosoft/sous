@@ -102,13 +102,16 @@ function act(action, args = {}) {
 
 function handle(msg) {
   switch (msg.type) {
-    case "state":
+    case "state": {
+      const prev = state;
       state = msg.board;
       state.cameras = msg.cameras;
       clockSkew = msg.serverNow - Date.now();
       if (!eye) showScreen("board");
       render();
+      if (!prev || msg.board.version !== prev.version) chefReact(prev, state);
       break;
+    }
     case "capture":
       captureFrame(msg.reqId);
       break;
@@ -173,6 +176,7 @@ function render() {
   next.replaceChildren(
     ...remaining.slice(1, 5).map((s) => {
       const li = document.createElement("li");
+      li.dataset.id = s.id;
       if (s.section !== current?.section) {
         const sec = document.createElement("span");
         sec.className = "n-section";
@@ -220,6 +224,8 @@ function fitCurrent() {
 }
 
 window.addEventListener("resize", fitCurrent);
+// Timers appearing or the chef's bubble growing also change the card's room.
+new ResizeObserver(() => fitCurrent()).observe($("current"));
 
 function renderStepsList() {
   const steps = orderedSteps();
@@ -297,7 +303,7 @@ function renderTimers() {
       el.type = "button";
       el.className = "timer";
       el.dataset.id = t.id;
-      el.innerHTML = '<span class="t-label"></span><span class="t-left"></span>';
+      el.innerHTML = '<span class="t-label"></span><span class="t-left"></span><span class="t-bar"></span>';
       el.addEventListener("click", () => onTimerTap(el.dataset.id));
     }
     const left = (t.endsAt - now) / 1000;
@@ -306,11 +312,17 @@ function renderTimers() {
     el.classList.toggle("soon", !ringing && left <= 60);
     el.querySelector(".t-label").textContent = ringing ? `${t.label} · tap to stop` : t.label;
     el.querySelector(".t-left").textContent = ringing ? "DONE" : fmt(left);
-    wrap.append(el); // keeps sorted order
+    const frac = t.durationSec > 0 ? Math.min(1, Math.max(0, left / t.durationSec)) : 0;
+    el.querySelector(".t-bar").style.transform = `scaleX(${frac})`;
+    // Keep sorted order, but only move a tile when needed: re-inserting it
+    // would restart its entrance animation on every tick.
+    const want = wrap.children[keep.size];
+    if (want !== el) wrap.insertBefore(el, want ?? null);
     keep.add(t.id);
   }
   for (const [id, el] of existing) if (!keep.has(id)) el.remove();
   updateAlarm();
+  chefWatchAlarms();
 }
 
 function onTimerTap(id) {
@@ -371,6 +383,189 @@ function updateAlarm() {
 
 document.addEventListener("pointerdown", unlockAudio, { capture: true });
 $("sound-hint").hidden = false;
+
+
+// ---------------------------------------------------------------------------
+// The sous chef: an animated character that reacts to what happens on the
+// board and "writes" new steps in, so the board feels like someone is with you.
+
+const MOODS = ["idle", "happy", "writing", "alarm"];
+let moodTimer;
+let typeTimer;
+let quietTimer;
+let ringingSeen = new Set();
+
+function setMood(mood, ms = 0) {
+  const chef = $("chef");
+  for (const m of MOODS) chef.classList.toggle(m, m === mood);
+  clearTimeout(moodTimer);
+  if (ms) moodTimer = setTimeout(() => setMood(ringingTimers().length ? "alarm" : "idle"), ms);
+}
+
+/** Type text into an element character by character. */
+function typeInto(el, text, cps = 40, done) {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    el.textContent = text;
+    done?.();
+    return () => {};
+  }
+  let i = 0;
+  el.textContent = "";
+  el.classList.add("typing");
+  const timer = setInterval(() => {
+    i += 1;
+    el.textContent = text.slice(0, i);
+    if (i >= text.length) {
+      clearInterval(timer);
+      el.classList.remove("typing");
+      done?.();
+    }
+  }, 1000 / cps);
+  return () => {
+    clearInterval(timer);
+    el.classList.remove("typing");
+    el.textContent = text;
+  };
+}
+
+let stopBubbleTyping = () => {};
+function say(text, { mood = "idle", ms = 2600, alarm = false } = {}) {
+  const bubble = $("bubble");
+  bubble.hidden = false;
+  bubble.classList.toggle("alarm", alarm);
+  bubble.classList.remove("quiet");
+  // Restart the pop animation.
+  bubble.style.animation = "none";
+  void bubble.offsetWidth;
+  bubble.style.animation = "";
+  stopBubbleTyping();
+  $("chef").classList.add("talking");
+  stopBubbleTyping = typeInto($("bubble-text"), text, 45, () => $("chef").classList.remove("talking"));
+  setMood(mood, mood === "alarm" ? 0 : ms);
+  clearTimeout(quietTimer);
+  if (!alarm) quietTimer = setTimeout(() => bubble.classList.add("quiet"), 15000);
+}
+
+const PRAISE = ["Nice one!", "Lovely.", "Done and dusted.", "Looking good.", "Great work.", "Ticked off."];
+const pick = (xs) => xs[Math.floor(Math.random() * xs.length)];
+
+function typeCurrent() {
+  const el = $("current-text");
+  const text = el.textContent;
+  clearTimeout(typeTimer);
+  typeInto(el, text, 35);
+}
+
+function chefReact(prev, next) {
+  const steps = orderedSteps();
+  const current = steps.find((s) => !s.done);
+  const card = $("current");
+
+  if (!prev) {
+    if (next.note && Date.now() - next.note.at < 120_000) say(next.note.text);
+    else if (!steps.length) say("Hi! Ask Claude for a recipe and I'll write it up here.");
+    else if (current) say(`Welcome back. We're on: ${current.text}`);
+    else say("All done. Enjoy your meal!", { mood: "happy" });
+    for (const t of ringingTimers()) ringingSeen.add(t.id);
+    return;
+  }
+
+  const before = new Map(prev.steps.map((s) => [s.id, s]));
+  const after = new Map(next.steps.map((s) => [s.id, s]));
+  const added = steps.filter((s) => !before.has(s.id));
+  const removed = prev.steps.filter((s) => !after.has(s.id));
+  const ticked = steps.filter((s) => s.done && before.get(s.id) && !before.get(s.id).done);
+  const reopened = steps.filter((s) => !s.done && before.get(s.id)?.done);
+  const edited = steps.filter((s) => {
+    const b = before.get(s.id);
+    return b && (b.text !== s.text || b.detail !== s.detail);
+  });
+  const newTimers = next.timers.filter((t) => !prev.timers.some((p) => p.id === t.id));
+  const newNote = next.note && next.note.at !== prev.note?.at;
+  const prevCurrent = prev.steps.find((s) => s.id === prevCurrentId(prev));
+
+  // A whole new recipe.
+  if (steps.length && added.length === steps.length) {
+    say(`Let's make ${next.title ?? "this"}! ${steps.length} steps, mise en place first.`, { mood: "writing", ms: 3000 });
+    animateCurrent(true);
+    markNew(added);
+    return;
+  }
+  if (!steps.length && prev.steps.length) {
+    say("Board's clear. What are we cooking next?");
+    return;
+  }
+
+  if (ticked.length) {
+    const leftOver = steps.filter((s) => !s.done).length;
+    if (prevCurrent && ticked.some((s) => s.id === prevCurrent.id)) {
+      card.classList.remove("ticked", "enter");
+      void card.offsetWidth;
+      card.classList.add("ticked", "enter");
+      setTimeout(() => card.classList.remove("ticked", "enter"), 1200);
+    }
+    if (!current) say("That's everything. Enjoy your meal! 🍽", { mood: "happy", ms: 4000 });
+    else if (leftOver <= 2) say(`${pick(PRAISE)} Nearly there, ${leftOver} to go.`, { mood: "happy" });
+    else say(`${pick(PRAISE)} Next up: ${current.text}`, { mood: "happy" });
+  } else if (reopened.length) {
+    say(`No problem, back to: ${reopened[0].text}`);
+    animateCurrent(false);
+  } else if (added.length) {
+    say(added.length === 1 ? `Added a step: ${added[0].text}` : `Added ${added.length} steps.`, { mood: "writing", ms: 2800 });
+    if (added.some((s) => s.id === current?.id)) animateCurrent(true);
+    markNew(added);
+  } else if (removed.length) {
+    say(`Took off: ${removed[0].text}`, { mood: "writing" });
+  } else if (edited.length) {
+    say(`Updated: ${edited[0].text}`, { mood: "writing" });
+    if (edited.some((s) => s.id === current?.id)) animateCurrent(true);
+  }
+
+  if (newTimers.length) {
+    const t = newTimers[0];
+    say(`Timer on: ${t.label}, ${fmt(t.durationSec)}. I'll shout when it's done.`);
+  }
+  if (newNote) say(next.note.text, { ms: 3000 });
+}
+
+function prevCurrentId(board) {
+  const ordered = [...board.steps.filter((s) => s.section === "prep"), ...board.steps.filter((s) => s.section === "cook")];
+  return ordered.find((s) => !s.done)?.id;
+}
+
+function animateCurrent(type) {
+  const card = $("current");
+  card.classList.remove("enter");
+  void card.offsetWidth;
+  card.classList.add("enter");
+  setTimeout(() => card.classList.remove("enter"), 600);
+  if (type) typeCurrent();
+}
+
+function markNew(added) {
+  const ids = new Set(added.map((s) => s.id));
+  for (const li of $("next").children) {
+    if (!ids.has(li.dataset.id)) continue;
+    li.classList.add("new");
+    const t = li.querySelector(".n-text");
+    if (t) typeInto(t, t.textContent, 40);
+    setTimeout(() => li.classList.remove("new"), 2300);
+  }
+}
+
+function chefWatchAlarms() {
+  const ringing = ringingTimers();
+  const fresh = ringing.filter((t) => !ringingSeen.has(t.id));
+  for (const t of fresh) ringingSeen.add(t.id);
+  ringingSeen = new Set([...ringingSeen].filter((id) => ringing.some((t) => t.id === id)));
+  if (fresh.length) {
+    say(`${fresh[0].label} is done! Tap the timer to stop it.`, { mood: "alarm", alarm: true });
+  } else if (!ringing.length && $("chef").classList.contains("alarm")) {
+    setMood("idle");
+    $("bubble").classList.remove("alarm");
+    $("bubble").classList.add("quiet");
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Sheets

@@ -29,6 +29,8 @@ export interface BoardState {
   recipePath: string | null;
   steps: Step[];
   timers: Timer[];
+  /** A short line from the sous chef, shown in its speech bubble. */
+  note?: { text: string; at: number } | null;
   /** Bumped on every change so clients can ignore stale updates. */
   version: number;
 }
@@ -115,10 +117,19 @@ export class Board extends EventEmitter {
   load(input: { title: string; recipePath?: string | null; prep: StepInput[]; cook: StepInput[] }): void {
     this.state.title = input.title;
     this.state.recipePath = input.recipePath ?? null;
+    this.state.note = null;
     this.state.steps = [
       ...input.prep.map((s) => this.makeStep("prep", s)),
       ...input.cook.map((s) => this.makeStep("cook", s)),
     ];
+    this.commit();
+  }
+
+  /** Put a short line in the sous chef's speech bubble on every screen. */
+  say(text: string): void {
+    const t = text.trim().slice(0, 140);
+    if (!t) throw new Error("Nothing to say.");
+    this.state.note = { text: t, at: Date.now() };
     this.commit();
   }
 
