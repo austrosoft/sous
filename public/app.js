@@ -594,14 +594,18 @@ function markNew(added) {
 function chefWatchAlarms() {
   const ringing = ringingTimers();
   const fresh = ringing.filter((t) => !ringingSeen.has(t.id));
-  for (const t of fresh) ringingSeen.add(t.id);
-  ringingSeen = new Set([...ringingSeen].filter((id) => ringing.some((t) => t.id === id)));
+  const stopped = [...ringingSeen].filter((id) => !ringing.some((t) => t.id === id));
+  ringingSeen = new Set(ringing.map((t) => t.id));
   if (fresh.length) {
     say(`${fresh[0].label} is done! Tap the timer to stop it.`, { mood: "alarm", alarm: true });
-  } else if (!ringing.length && $("chef").classList.contains("alarm")) {
-    setMood("idle");
+  } else if (stopped.length && ringing.length) {
+    // One alarm stopped, another still ringing: talk about that one instead.
+    say(`${ringing[0].label} is still going off! Tap it to stop it.`, { mood: "alarm", alarm: true });
+  } else if (stopped.length || (!ringing.length && $("chef").classList.contains("alarm"))) {
+    // The alarm was stopped (here or on another screen): don't leave "tap to stop" up.
     $("bubble").classList.remove("alarm");
-    $("bubble").classList.add("quiet");
+    const current = orderedSteps().find((s) => !s.done);
+    say(current ? `Timer off. Back to: ${current.text}` : "Timer off. 👍");
   }
 }
 
