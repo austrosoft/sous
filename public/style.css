@@ -151,7 +151,7 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
 @keyframes pop-in { from { transform: scale(0.85) translateY(-8px); opacity: 0; } to { transform: none; opacity: 1; } }
 @keyframes breathe { 50% { opacity: 0.35; } }
 
-/* ---- Sue, the sous chef ---- */
+/* ---- Sous, the chef character ---- */
 .chef-bar {
   --chef: 72px;
   flex: 0 0 auto; display: grid; align-items: center; column-gap: 10px; row-gap: 6px;
@@ -354,7 +354,7 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
   .next li:nth-child(2) { display: none; }
 }
 
-/* Phone landscape: very little height, so the step sits beside Sue and the
+/* Phone landscape: very little height, so the step sits beside Sous and the
    next steps, and the toolbar shrinks to icons. */
 @media (orientation: landscape) and (max-height: 500px) {
   .screen { padding-top: calc(var(--safe-top) + 8px); padding-bottom: calc(var(--safe-bottom) + 6px); }
