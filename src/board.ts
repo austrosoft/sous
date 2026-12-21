@@ -14,6 +14,27 @@ export interface Step {
   doneAt?: number;
 }
 
+/** Something to have ready before cooking: an ingredient or a tool. */
+export interface Item {
+  id: string;
+  /** e.g. "Ribeye" or "Cast-iron pan". */
+  text: string;
+  /** Quantity or note, e.g. "1 × 7 cm, ~1 kg" or "30 cm". */
+  amount?: string;
+  /** Optional heading to group by, e.g. "Salad". */
+  group?: string;
+  /** Ticked off as gathered. */
+  have: boolean;
+}
+
+export interface ItemInput {
+  text: string;
+  amount?: string;
+  group?: string;
+}
+
+export type ItemKind = "ingredients" | "tools";
+
 export interface Timer {
   id: string;
   label: string;
@@ -28,6 +49,9 @@ export interface BoardState {
   title: string | null;
   recipePath: string | null;
   steps: Step[];
+  /** What to gather before starting. Older saved boards may not have these. */
+  ingredients?: Item[];
+  tools?: Item[];
   timers: Timer[];
   /** A short line from the sous chef, shown in its speech bubble. */
   note?: { text: string; at: number } | null;
@@ -45,7 +69,7 @@ export interface StepInput {
 const SECTION_ORDER: Section[] = ["prep", "cook"];
 
 function emptyState(): BoardState {
-  return { title: null, recipePath: null, steps: [], timers: [], version: 0 };
+  return { title: null, recipePath: null, steps: [], ingredients: [], tools: [], timers: [], version: 0 };
 }
 
 /**
@@ -66,7 +90,9 @@ export class Board extends EventEmitter {
         // No saved board yet.
       }
     }
-    const ids = [...this.state.steps, ...this.state.timers]
+    this.state.ingredients ??= [];
+    this.state.tools ??= [];
+    const ids = [...this.state.steps, ...this.state.ingredients, ...this.state.tools, ...this.state.timers]
       .map((x) => Number(x.id.slice(1)))
       .filter(Number.isFinite);
     this.nextId = ids.length ? Math.max(...ids) + 1 : 1;
@@ -85,7 +111,7 @@ export class Board extends EventEmitter {
     return this.orderedSteps().find((s) => !s.done);
   }
 
-  private id(prefix: "s" | "t"): string {
+  private id(prefix: "s" | "t" | "i"): string {
     return `${prefix}${this.nextId++}`;
   }
 
@@ -116,7 +142,14 @@ export class Board extends EventEmitter {
     return step;
   }
 
-  load(input: { title: string; recipePath?: string | null; prep: StepInput[]; cook: StepInput[] }): void {
+  load(input: {
+    title: string;
+    recipePath?: string | null;
+    prep: StepInput[];
+    cook: StepInput[];
+    ingredients?: ItemInput[];
+    tools?: ItemInput[];
+  }): void {
     this.state.title = input.title;
     this.state.recipePath = input.recipePath ?? null;
     this.state.note = null;
@@ -125,7 +158,35 @@ export class Board extends EventEmitter {
       ...input.prep.map((s) => this.makeStep("prep", s)),
       ...input.cook.map((s) => this.makeStep("cook", s)),
     ];
+    this.state.ingredients = (input.ingredients ?? []).map((i) => this.makeItem(i));
+    this.state.tools = (input.tools ?? []).map((i) => this.makeItem(i));
     this.commit();
+  }
+
+  /** Replace the ingredient and/or tool lists without touching step progress. */
+  setItems(input: { ingredients?: ItemInput[]; tools?: ItemInput[] }): void {
+    if (input.ingredients) this.state.ingredients = input.ingredients.map((i) => this.makeItem(i));
+    if (input.tools) this.state.tools = input.tools.map((i) => this.makeItem(i));
+    this.commit();
+  }
+
+  /** Tick an ingredient or tool as gathered (or not). */
+  setHave(kind: ItemKind, id: string, have: boolean): Item {
+    const item = (this.state[kind] ?? []).find((i) => i.id === id);
+    if (!item) throw new Error(`No ${kind === "tools" ? "tool" : "ingredient"} "${id}".`);
+    item.have = have;
+    this.commit();
+    return { ...item };
+  }
+
+  private makeItem(i: ItemInput): Item {
+    return {
+      id: this.id("i"),
+      text: i.text.trim(),
+      amount: i.amount?.trim() || undefined,
+      group: i.group?.trim() || undefined,
+      have: false,
+    };
   }
 
   /** Put a short line in the sous chef's speech bubble on every screen. */
@@ -272,6 +333,18 @@ export class Board extends EventEmitter {
       }
     }
     if (this.state.steps.length && !current) lines.push("", "All steps done.");
+    for (const kind of ["ingredients", "tools"] as const) {
+      const items = this.state[kind] ?? [];
+      if (!items.length) continue;
+      const got = items.filter((i) => i.have).length;
+      lines.push("", `${kind === "tools" ? "Tools" : "Ingredients"} (${got}/${items.length} ready):`);
+      for (const i of items) {
+        lines.push(`${i.have ? "[x]" : "[ ]"} ${i.group ? `${i.group}: ` : ""}${i.text}${i.amount ? ` — ${i.amount}` : ""}`);
+      }
+    }
+    if (this.state.title && !(this.state.ingredients ?? []).length) {
+      lines.push("", "No ingredients listed on the board. Add them with set_ingredients so the user can gather them.");
+    }
     if (this.state.picked) {
       const p = this.state.picked;
       lines.push(

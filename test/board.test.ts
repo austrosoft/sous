@@ -124,3 +124,32 @@ test("README table rows give last made and verdict by file", () => {
   assert.deepEqual(rows.get("duck.md"), { lastMade: "16 Nov 2026", verdict: undefined });
   assert.equal(rows.size, 2);
 });
+
+test("ingredients and tools load with the recipe and can be ticked", () => {
+  const b = new Board();
+  b.load({
+    title: "Steak",
+    prep: [{ text: "Oven on" }],
+    cook: [],
+    ingredients: [{ text: "Ribeye", amount: "1 kg", group: "Steak" }, { text: "Butter", amount: "40 g" }],
+    tools: [{ text: "Probe thermometer" }],
+  });
+  const { ingredients, tools } = b.snapshot;
+  assert.equal(ingredients?.length, 2);
+  assert.equal(ingredients?.[0].group, "Steak");
+  assert.equal(tools?.[0].text, "Probe thermometer");
+  b.setHave("ingredients", ingredients![1].id, true);
+  assert.equal(b.snapshot.ingredients?.[1].have, true);
+  assert.match(b.describe(), /Ingredients \(1\/2 ready\)/);
+  assert.throws(() => b.setHave("tools", "nope", true), /No tool/);
+});
+
+test("setItems replaces lists without touching step progress", () => {
+  const b = sample();
+  b.setDone("1", true);
+  assert.match(b.describe(), /No ingredients listed/);
+  b.setItems({ ingredients: [{ text: "Pecorino", amount: "40 g" }] });
+  assert.equal(b.snapshot.ingredients?.length, 1);
+  assert.equal(b.snapshot.tools?.length, 0);
+  assert.equal(b.currentStep()?.text, "Grate pecorino");
+});
