@@ -457,7 +457,14 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
   background: rgba(255, 181, 71, 0.18); color: var(--accent); font-variant-numeric: tabular-nums;
 }
 .tabs button[data-count="✓"]::after { background: rgba(63, 217, 154, 0.18); color: var(--ok); }
-.items-hint { margin: 4px 4px 2px; font-size: 14px; }
+.sheet-sub { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: -2px; }
+.sheet-sub .hint { font-size: 14px; padding-left: 4px; min-width: 0; }
+.units { display: flex; flex: 0 0 auto; padding: 3px; gap: 2px; border-radius: 999px; background: var(--glass); border: 1px solid var(--hair); }
+.units button {
+  border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 14px; font-weight: 650;
+  padding: 6px 12px; border-radius: 999px; cursor: pointer; transition: background 0.25s var(--ease), color 0.25s var(--ease);
+}
+.units button.active { background: var(--glass-3); color: var(--text); }
 .step-row .s-body { flex: 1 1 auto; min-width: 0; }
 .step-row .s-amount { flex: 0 1 auto; max-width: 45%; text-align: right; color: var(--accent-soft); font-size: 16px; font-weight: 600; padding-top: 1px; }
 .step-row.done .s-amount { color: var(--dim); }
@@ -564,4 +571,14 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
 }
 @media (prefers-reduced-transparency: reduce) {
   .timer, .current, .toolbar, .sheet, .next li { -webkit-backdrop-filter: none; backdrop-filter: none; background-color: #1c1816; }
+}
+
+/* Phone in landscape: keep the pinned sheet top to two short rows. */
+@media (max-height: 500px) {
+  .sheet-top { display: grid; grid-template-columns: 1fr auto; gap: 8px 10px; align-items: center; }
+  .sheet-top header { grid-column: 1 / -1; }
+  .sheet-top .sheet-sub { margin: 0; }
+  .sheet-top .sheet-sub .hint { display: none; }
+  .sheet-top h2 { font-size: 20px; }
+  .tabs button { padding: 7px 4px; }
 }

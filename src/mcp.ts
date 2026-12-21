@@ -4,6 +4,7 @@ import type { Board } from "./board.js";
 import { formatDuration } from "./board.js";
 import type { Cameras } from "./cameras.js";
 import type { RecipeStore } from "./recipes.js";
+import { extractItems } from "./extract.js";
 
 const INSTRUCTIONS = `Sous gives you a shared kitchen board and camera "eyes" while the user cooks.
 
@@ -26,6 +27,7 @@ const itemInput = z.object({
   group: z.string().optional().describe("Optional heading when a recipe has parts, e.g. 'Steak', 'Salad'."),
 });
 
+
 function text(t: string) {
   return { content: [{ type: "text" as const, text: t }] };
 }
@@ -39,6 +41,28 @@ async function attempt(fn: () => Promise<ReturnType<typeof text>> | ReturnType<t
     return await fn();
   } catch (err) {
     return fail(err);
+  }
+}
+
+/**
+ * If the board shows a recipe from the repo but has no ingredient or tool
+ * list (e.g. it went up before those existed), fill them from the file.
+ */
+export async function fillMissingItems(board: Board, recipes?: RecipeStore): Promise<void> {
+  const st = board.snapshot;
+  if (!recipes || !st.recipePath) return;
+  const needIng = !st.ingredients?.length;
+  const needTools = !st.tools?.length;
+  if (!needIng && !needTools) return;
+  try {
+    const found = extractItems((await recipes.get(st.recipePath)).content);
+    const patch = {
+      ingredients: needIng && found.ingredients.length ? found.ingredients : undefined,
+      tools: needTools && found.tools.length ? found.tools : undefined,
+    };
+    if (patch.ingredients || patch.tools) board.setItems(patch);
+  } catch (err) {
+    console.error("Could not fill ingredients from recipe:", err);
   }
 }
 
@@ -62,7 +86,10 @@ export function createMcpServer({ board, cameras, recipes, publicUrl }: Deps): M
       description: "Show what is on the kitchen board: recipe, steps with ids and done state, current step, timers.",
       annotations: readOnly,
     },
-    async () => text(board.describe() + (publicUrl ? `\n\nBoard page: ${publicUrl}` : "")),
+    async () => {
+      await fillMissingItems(board, recipes);
+      return text(board.describe() + (publicUrl ? `\n\nBoard page: ${publicUrl}` : ""));
+    },
   );
 
   server.registerTool(
@@ -70,7 +97,7 @@ export function createMcpServer({ board, cameras, recipes, publicUrl }: Deps): M
     {
       title: "Show recipe on board",
       description:
-        "Replace the board with a recipe's steps, ingredients and tools. Split steps into prep (mise en place) and cook, in order. List every ingredient with its amount, and every tool or piece of equipment needed. Existing timers are kept.",
+        "Put a recipe on the board: steps, ingredients and tools together, in one call. Split steps into prep (mise en place) and cook, in order. Always fill ingredients (every one, with its amount) and tools (pans, trays, thermometer, etc.): the board has separate Ingredients and Tools tabs for them, so never add them as 'gather' steps. Existing timers are kept.",
       inputSchema: {
         title: z.string().min(1),
         recipe_path: z.string().optional().describe("Path in the recipes repo, if the recipe came from there."),
@@ -81,9 +108,30 @@ export function createMcpServer({ board, cameras, recipes, publicUrl }: Deps): M
       },
     },
     async ({ title, recipe_path, prep, cook, ingredients, tools }) =>
-      attempt(() => {
+      attempt(async () => {
+        // A recipe from the repo should land complete: fill in lists Claude left out from the file.
+        let filled = "";
+        if (recipe_path && recipes && (!ingredients.length || !tools.length)) {
+          try {
+            const found = extractItems((await recipes.get(recipe_path)).content);
+            if (!ingredients.length && found.ingredients.length) {
+              ingredients = found.ingredients;
+              filled += " Ingredients were taken from the recipe file.";
+            }
+            if (!tools.length && found.tools.length) {
+              tools = found.tools;
+              filled += " Tools were taken from the recipe file.";
+            }
+          } catch {
+            // The steps still go up; Claude is told below what is missing.
+          }
+        }
         board.load({ title, recipePath: recipe_path, prep, cook, ingredients, tools });
-        return text(`Board now shows "${title}".\n\n${board.describe()}`);
+        const missing = [!ingredients.length && "ingredients", !tools.length && "tools"].filter(Boolean);
+        const nudge = missing.length
+          ? ` The board has no ${missing.join(" or ")} yet: call set_ingredients now with them (amounts included).`
+          : "";
+        return text(`Board now shows "${title}".${filled}${nudge}\n\n${board.describe()}`);
       }),
   );
 
@@ -92,7 +140,7 @@ export function createMcpServer({ board, cameras, recipes, publicUrl }: Deps): M
     {
       title: "Set ingredients and tools",
       description:
-        "Replace the ingredient list and/or tool list on the board without resetting step progress. Omit a list to leave it as it is.",
+        "Fill or replace the Ingredients and/or Tools tabs on the board, without resetting step progress. Use this when the user asks to put ingredients or tools on the board. Omit a list to leave it as it is.",
       inputSchema: {
         ingredients: z.array(itemInput).optional(),
         tools: z.array(itemInput).optional(),
