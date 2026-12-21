@@ -128,6 +128,25 @@ test("look asks the eye for a picture and returns it as an image", async () => {
   assert.equal(img.data, "/9j/AAAA");
   assert.match(caption.text, /From Stove/);
 
+  eye.next("capture").then((m) =>
+    eye.ws.send(
+      JSON.stringify({
+        type: "frame",
+        reqId: m.reqId,
+        data: "data:image/jpeg;base64,/9j/BBBB",
+        width: 4,
+        height: 3,
+        source: JSON.stringify(m.region) + " photo 4032x3024",
+        lens: "Back Camera",
+      }),
+    ),
+  );
+  const zoom = await call("look", { camera: "stove", region: { x: 0.25, y: 0.5, width: 0.5, height: 0.25 } });
+  const zoomCaption = zoom.body.result.content[1].text;
+  assert.match(zoomCaption, /"x":0.25,"y":0.5,"width":0.5,"height":0.25/);
+  assert.match(zoomCaption, /Back Camera/);
+  assert.match(zoomCaption, /photo 4032x3024/);
+
   eye.ws.close();
   await new Promise((r) => setTimeout(r, 100));
   const after = await call("list_cameras");

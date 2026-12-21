@@ -8,7 +8,7 @@ let ws;
 let state = null;
 let clockSkew = 0; // serverNow - Date.now()
 let reconnectDelay = 500;
-let eye = null; // { stream, name, facing }
+let eye = null; // { stream, name, deviceId, label, photo }
 let editingTimer = null;
 
 // ---------------------------------------------------------------------------
@@ -117,12 +117,12 @@ function handle(msg) {
       break;
     }
     case "capture":
-      captureFrame(msg.reqId);
+      captureFrame(msg.reqId, msg.region);
       break;
     case "eye":
       if (eye) {
         eye.name = msg.name;
-        localStorage.setItem(EYE_STORE, JSON.stringify({ name: msg.name, facing: eye.facing }));
+        saveEye();
         $("eye-name").textContent = msg.name;
         $("eye-status").textContent = "Ready";
       }
@@ -686,21 +686,51 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && eye) keepAwake();
 });
 
-async function startEye(name, facing = "environment") {
+// The largest picture Claude takes in without shrinking it: 2576px on the long
+// edge and at most 4784 tiles of 28x28px. Anything bigger is downscaled anyway.
+const CLAUDE_MAX_EDGE = 2576;
+const CLAUDE_MAX_TILES = 4784;
+
+function fitForClaude(w, h) {
+  let s = Math.min(1, CLAUDE_MAX_EDGE / Math.max(w, h));
+  for (;;) {
+    const W = Math.max(1, Math.round(w * s));
+    const H = Math.max(1, Math.round(h * s));
+    if (Math.ceil(W / 28) * Math.ceil(H / 28) <= CLAUDE_MAX_TILES) return [W, H];
+    s *= 0.98;
+  }
+}
+
+function saveEye() {
+  if (eye) localStorage.setItem(EYE_STORE, JSON.stringify({ name: eye.name, deviceId: eye.deviceId }));
+}
+
+async function openCamera(deviceId) {
+  // Ask for the sensor's full 4:3 size; the browser gives the closest it can.
+  const size = { width: { ideal: 4032 }, height: { ideal: 3024 } };
+  const video = deviceId ? { deviceId: { exact: deviceId }, ...size } : { facingMode: { ideal: "environment" }, ...size };
+  try {
+    return await navigator.mediaDevices.getUserMedia({ video, audio: false });
+  } catch (err) {
+    if (!deviceId) throw err;
+    return openCamera(); // that lens is gone; fall back to the default back camera
+  }
+}
+
+async function startEye(name, deviceId) {
   closeSheets();
   let stream;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: facing }, width: { ideal: 1920 }, height: { ideal: 1440 } },
-      audio: false,
-    });
+    stream = await openCamera(deviceId);
   } catch (err) {
     toast(`Camera unavailable: ${err.message || err.name}`);
     localStorage.removeItem(EYE_STORE);
     return;
   }
   eye?.stream.getTracks().forEach((t) => t.stop());
-  eye = { stream, name, facing };
+  const track = stream.getVideoTracks()[0];
+  const settings = track.getSettings?.() ?? {};
+  eye = { stream, name, deviceId: settings.deviceId || deviceId, label: track.label, photo: null };
   const video = $("eye-video");
   video.srcObject = stream;
   await video.play().catch(() => {});
@@ -709,9 +739,40 @@ async function startEye(name, facing = "environment") {
   showScreen("eye");
   updateAlarm();
   keepAwake();
-  localStorage.setItem(EYE_STORE, JSON.stringify({ name, facing }));
+  saveEye();
   // If the socket isn't open yet, onopen registers the eye.
   if (ws?.readyState === WebSocket.OPEN) send({ type: "becomeEye", name });
+  await setupPhoto(track);
+  showQuality();
+}
+
+/**
+ * Prefer the phone's real still-photo pipeline (ImageCapture.takePhoto, Safari
+ * 18.4+) over a frame of the live video: full sensor resolution, and focus and
+ * exposure set for a still. Falls back to video frames where it is missing.
+ */
+async function setupPhoto(track) {
+  if (!eye || !("ImageCapture" in window)) return;
+  try {
+    const capture = new ImageCapture(track);
+    const caps = await capture.getPhotoCapabilities().catch(() => ({}));
+    eye.photo = { capture, width: caps.imageWidth?.max, height: caps.imageHeight?.max };
+  } catch {
+    eye.photo = null;
+  }
+}
+
+function showQuality() {
+  if (!eye) return;
+  const video = $("eye-video");
+  const p = eye.photo;
+  const mp = (w, h) => `${Math.round((w * h) / 1e5) / 10} MP`;
+  const what = p
+    ? `Photo${p.width && p.height ? ` ${mp(p.width, p.height)}` : ""}`
+    : video.videoWidth
+      ? `Video frame ${video.videoWidth}×${video.videoHeight}`
+      : "Video frame";
+  $("eye-quality").textContent = `${eye.label || "Camera"} · ${what}`;
 }
 
 function stopEye(notify = true) {
@@ -725,26 +786,83 @@ function stopEye(notify = true) {
   render();
 }
 
-function captureFrame(reqId) {
+function withTimeout(promise, ms) {
+  return Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), ms))]);
+}
+
+/** Best still the camera can give: a full-resolution photo, else a video frame. */
+async function grabStill() {
+  const p = eye.photo;
+  if (p) {
+    try {
+      const settings = p.width && p.height ? { imageWidth: p.width, imageHeight: p.height } : {};
+      const blob = await withTimeout(p.capture.takePhoto(settings), 6000);
+      const image = await createImageBitmap(blob); // honours EXIF rotation
+      return { image, source: "photo", width: image.width, height: image.height };
+    } catch (err) {
+      console.warn("takePhoto failed, using a video frame", err);
+    }
+  }
   const video = $("eye-video");
-  if (!eye || !video.videoWidth) {
+  if (!video.videoWidth) throw new Error("camera not ready");
+  return { image: video, source: "video frame", width: video.videoWidth, height: video.videoHeight };
+}
+
+function clamp01(n) {
+  return Math.min(1, Math.max(0, Number(n) || 0));
+}
+
+async function captureFrame(reqId, region) {
+  if (!eye) {
     send({ type: "frame", reqId, error: "camera not ready" });
     return;
   }
-  // Claude sees up to ~1568px on the long edge; larger only costs bandwidth.
-  const scale = Math.min(1, 1568 / Math.max(video.videoWidth, video.videoHeight));
-  const w = Math.round(video.videoWidth * scale);
-  const h = Math.round(video.videoHeight * scale);
-  const canvas = document.createElement("canvas");
-  canvas.width = w;
-  canvas.height = h;
-  canvas.getContext("2d").drawImage(video, 0, 0, w, h);
-  const data = canvas.toDataURL("image/jpeg", 0.85);
-  send({ type: "frame", reqId, data, width: w, height: h });
   const flash = $("eye-flash");
   flash.classList.add("on");
-  $("eye-status").textContent = `Claude looked at ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
-  setTimeout(() => flash.classList.remove("on"), 400);
+  try {
+    const still = await grabStill();
+    const fullW = still.width;
+    const fullH = still.height;
+    // Optional crop, as fractions of the full picture, so Claude can zoom in
+    // on detail at the sensor's native resolution.
+    let [sx, sy, sw, sh] = [0, 0, fullW, fullH];
+    if (region) {
+      sx = Math.min(fullW - 16, Math.round(clamp01(region.x) * fullW));
+      sy = Math.min(fullH - 16, Math.round(clamp01(region.y) * fullH));
+      sw = Math.min(fullW - sx, Math.max(16, Math.round(clamp01(region.width) * fullW)));
+      sh = Math.min(fullH - sy, Math.max(16, Math.round(clamp01(region.height) * fullH)));
+    }
+    const [w, h] = fitForClaude(sw, sh);
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(still.image, sx, sy, sw, sh, 0, 0, w, h);
+    still.image.close?.();
+    const data = canvas.toDataURL("image/jpeg", 0.92);
+    send({ type: "frame", reqId, data, width: w, height: h, source: `${still.source} ${fullW}x${fullH}`, lens: eye.label });
+    $("eye-quality").textContent = `${eye.label || "Camera"} · ${still.source === "photo" ? "Photo" : "Video frame"} ${fullW}×${fullH}`;
+    $("eye-status").textContent = `Claude looked at ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+  } catch (err) {
+    send({ type: "frame", reqId, error: err.message || "capture failed" });
+  } finally {
+    setTimeout(() => flash.classList.remove("on"), 400);
+  }
+}
+
+/** Cycle through the device's cameras (wide, ultra wide, telephoto, front…). */
+async function nextLens() {
+  if (!eye) return;
+  const cams = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput");
+  if (cams.length < 2) {
+    toast("This device has only one camera");
+    return;
+  }
+  const i = cams.findIndex((d) => d.deviceId === eye.deviceId);
+  const next = cams[(i + 1) % cams.length];
+  await startEye(eye.name, next.deviceId);
+  toast(eye?.label || next.label || "Switched camera");
 }
 
 $("eye-form").addEventListener("submit", (e) => {
@@ -753,9 +871,7 @@ $("eye-form").addEventListener("submit", (e) => {
   startEye($("eye-name-input").value.trim());
 });
 $("eye-stop").addEventListener("click", () => stopEye());
-$("eye-flip").addEventListener("click", () => {
-  if (eye) startEye(eye.name, eye.facing === "environment" ? "user" : "environment");
-});
+$("eye-flip").addEventListener("click", nextLens);
 $("eye-rename").addEventListener("click", () => {
   const name = prompt("Name this eye", eye?.name ?? "");
   if (name?.trim()) send({ type: "renameEye", name: name.trim() });
@@ -1000,8 +1116,8 @@ const savedEye = localStorage.getItem(EYE_STORE);
 if (savedEye && key()) {
   // Resume as an eye after a reload.
   try {
-    const { name, facing } = JSON.parse(savedEye);
-    startEye(name, facing);
+    const { name, deviceId } = JSON.parse(savedEye);
+    startEye(name, deviceId);
   } catch {
     localStorage.removeItem(EYE_STORE);
   }

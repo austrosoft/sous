@@ -8,6 +8,18 @@ export interface Frame {
   width: number;
   height: number;
   capturedAt: number;
+  /** What the eye captured from, e.g. "photo 4032x3024" or "video frame 1920x1080". */
+  source?: string;
+  /** Which of the device's cameras, e.g. "Back Camera". */
+  lens?: string;
+}
+
+/** Part of the full picture to zoom into, as fractions (0-1) of its size. */
+export interface Region {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 
 interface Eye {
@@ -33,7 +45,7 @@ export class Cameras {
   private pending = new Map<string, Pending>();
   onChange: () => void = () => {};
 
-  constructor(private readonly timeoutMs = 10_000) {}
+  constructor(private readonly timeoutMs = 15_000) {}
 
   register(socket: WebSocket, requestedName: string): Eye {
     const name = this.uniqueName(requestedName.trim() || this.defaultName());
@@ -102,7 +114,7 @@ export class Cameras {
     return eye;
   }
 
-  capture(name?: string): Promise<Frame & { camera: string }> {
+  capture(name?: string, region?: Region): Promise<Frame & { camera: string }> {
     const eye = this.resolveEye(name);
     const reqId = randomUUID();
     return new Promise((resolve, reject) => {
@@ -120,12 +132,15 @@ export class Cameras {
         reject,
         resolve: (f) => resolve({ ...f, camera: eye.name }),
       });
-      eye.socket.send(JSON.stringify({ type: "capture", reqId }));
+      eye.socket.send(JSON.stringify({ type: "capture", reqId, region }));
     });
   }
 
   /** Called when an eye answers a capture request. */
-  deliver(eyeId: string, msg: { reqId?: unknown; data?: unknown; width?: unknown; height?: unknown; error?: unknown }): void {
+  deliver(
+    eyeId: string,
+    msg: { reqId?: unknown; data?: unknown; width?: unknown; height?: unknown; error?: unknown; source?: unknown; lens?: unknown },
+  ): void {
     const reqId = typeof msg.reqId === "string" ? msg.reqId : "";
     const p = this.pending.get(reqId);
     if (!p || p.eyeId !== eyeId) return;
@@ -149,6 +164,8 @@ export class Cameras {
       width: Number(msg.width) || 0,
       height: Number(msg.height) || 0,
       capturedAt: Date.now(),
+      source: typeof msg.source === "string" ? msg.source.slice(0, 80) : undefined,
+      lens: typeof msg.lens === "string" ? msg.lens.slice(0, 80) : undefined,
     });
   }
 }
