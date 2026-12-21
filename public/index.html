@@ -164,8 +164,16 @@
     <div id="sheet-backdrop" class="backdrop" hidden></div>
 
     <section id="steps-sheet" class="sheet" hidden>
-      <header><h2>All steps</h2><button class="btn close" data-close type="button">Close</button></header>
+      <div class="sheet-top">
+        <header><h2 id="steps-title">All steps</h2><button class="btn close" data-close type="button">Close</button></header>
+        <div class="tabs" role="tablist">
+          <button type="button" role="tab" data-tab="steps">Steps</button>
+          <button type="button" role="tab" data-tab="ingredients">Ingredients</button>
+          <button type="button" role="tab" data-tab="tools">Tools</button>
+        </div>
+      </div>
       <div id="steps-list" class="steps-list"></div>
+      <button id="full-recipe" class="btn full-recipe" type="button" hidden>Read the full recipe</button>
     </section>
 
     <section id="timer-sheet" class="sheet" hidden>

@@ -438,6 +438,30 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
 .quick button::after { content: "min"; display: block; font-size: 11px; font-weight: 600; color: var(--muted); }
 .quick button:hover { background: var(--glass-3); }
 
+.sheet-top {
+  position: sticky; top: -10px; z-index: 2; margin: -10px -18px 0; padding: 10px 18px 10px;
+  display: flex; flex-direction: column; gap: 12px;
+  background: rgba(28, 24, 21, 0.92); -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur);
+}
+#steps-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; margin-right: 12px; }
+.tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding: 4px; border-radius: 16px; background: var(--glass); border: 1px solid var(--hair); }
+.tabs button {
+  border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 16px; font-weight: 650;
+  padding: 10px 4px; border-radius: 12px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px;
+  transition: background 0.25s var(--ease), color 0.25s var(--ease), transform 0.25s var(--spring);
+}
+.tabs button:active { transform: scale(0.96); }
+.tabs button.active { background: var(--glass-3); color: var(--text); box-shadow: 0 2px 10px -4px rgba(0, 0, 0, 0.6); }
+.tabs button[data-count]:not([data-count=""])::after {
+  content: attr(data-count); min-width: 20px; padding: 1px 6px; border-radius: 999px; font-size: 12px; font-weight: 800;
+  background: rgba(255, 181, 71, 0.18); color: var(--accent); font-variant-numeric: tabular-nums;
+}
+.tabs button[data-count="✓"]::after { background: rgba(63, 217, 154, 0.18); color: var(--ok); }
+.items-hint { margin: 4px 4px 2px; font-size: 14px; }
+.step-row .s-body { flex: 1 1 auto; min-width: 0; }
+.step-row .s-amount { flex: 0 1 auto; max-width: 45%; text-align: right; color: var(--accent-soft); font-size: 16px; font-weight: 600; padding-top: 1px; }
+.step-row.done .s-amount { color: var(--dim); }
+.full-recipe { align-self: center; margin-top: 4px; }
 .steps-list h3 { font-size: 12px; letter-spacing: 0.12em; text-transform: uppercase; margin: 14px 4px 6px; color: var(--accent); }
 .step-row {
   display: flex; gap: 14px; align-items: flex-start; width: 100%; text-align: left; border: 0; background: transparent;

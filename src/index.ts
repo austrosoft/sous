@@ -167,7 +167,8 @@ type Action =
   | { action: "dismissTimer"; timer: string }
   | { action: "cancelTimer"; timer: string }
   | { action: "pick"; path: string; title: string }
-  | { action: "unpick" };
+  | { action: "unpick" }
+  | { action: "have"; kind: string; item: string; have: boolean };
 
 function applyAction(a: Action): void {
   switch (a.action) {
@@ -196,6 +197,9 @@ function applyAction(a: Action): void {
       break;
     case "pick":
       board.pick(String(a.path ?? ""), String(a.title ?? ""));
+      break;
+    case "have":
+      board.setHave(a.kind === "tools" ? "tools" : "ingredients", String(a.item), !!a.have);
       break;
     case "unpick":
       board.unpick();

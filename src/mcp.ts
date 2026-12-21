@@ -8,7 +8,7 @@ import type { RecipeStore } from "./recipes.js";
 const INSTRUCTIONS = `Sous gives you a shared kitchen board and camera "eyes" while the user cooks.
 
 The board is a web page the user glances at with wet hands. It shows the current step large, the next two smaller, and timers pinned on top.
-- When a recipe is chosen, call show_recipe with short steps split into "prep" (mise en place) and "cook". Keep each step's text under about 60 characters and put the cue (time, heat, what to look for) in detail.
+- When a recipe is chosen, call show_recipe with short steps split into "prep" (mise en place) and "cook". Keep each step's text under about 60 characters and put the cue (time, heat, what to look for) in detail. Always include the full ingredient list (with amounts) and the tools needed (pans, trays, thermometer, etc.), so the user can gather everything before starting.
 - When the user says they finished something, call complete_step. Call get_board if you are unsure where they are; they may have ticked steps on the screen themselves.
 - Set timers with set_timer whenever a step has a duration, and tell the user out loud.
 - When the user asks you to look ("check Stove", "how does this look?"), call look and judge from the picture. For fine detail, look again with a region to zoom in at full resolution. If it is too dark, look again with light on. Pictures are taken on demand and not stored.
@@ -18,6 +18,12 @@ The board is a web page the user glances at with wet hands. It shows the current
 const stepInput = z.object({
   text: z.string().min(1).describe("Short instruction, e.g. 'Dice 2 shallots finely'."),
   detail: z.string().optional().describe("Cue or quantity, e.g. 'hob 6, ~4 min, until soft and glossy'."),
+});
+
+const itemInput = z.object({
+  text: z.string().min(1).describe("Ingredient or tool, e.g. 'Ribeye' or 'Cast-iron pan'."),
+  amount: z.string().optional().describe("Quantity or note, e.g. '1 × 7 cm, ~1 kg', '40 g', '30 cm'."),
+  group: z.string().optional().describe("Optional heading when a recipe has parts, e.g. 'Steak', 'Salad'."),
 });
 
 function text(t: string) {
@@ -64,18 +70,38 @@ export function createMcpServer({ board, cameras, recipes, publicUrl }: Deps): M
     {
       title: "Show recipe on board",
       description:
-        "Replace the board with a recipe's steps. Split into prep (mise en place) and cook steps, in order. Existing timers are kept.",
+        "Replace the board with a recipe's steps, ingredients and tools. Split steps into prep (mise en place) and cook, in order. List every ingredient with its amount, and every tool or piece of equipment needed. Existing timers are kept.",
       inputSchema: {
         title: z.string().min(1),
         recipe_path: z.string().optional().describe("Path in the recipes repo, if the recipe came from there."),
         prep: z.array(stepInput).default([]),
         cook: z.array(stepInput).default([]),
+        ingredients: z.array(itemInput).default([]).describe("Everything to gather, with amounts."),
+        tools: z.array(itemInput).default([]).describe("Pans, trays, thermometer, knives, etc."),
       },
     },
-    async ({ title, recipe_path, prep, cook }) =>
+    async ({ title, recipe_path, prep, cook, ingredients, tools }) =>
       attempt(() => {
-        board.load({ title, recipePath: recipe_path, prep, cook });
+        board.load({ title, recipePath: recipe_path, prep, cook, ingredients, tools });
         return text(`Board now shows "${title}".\n\n${board.describe()}`);
+      }),
+  );
+
+  server.registerTool(
+    "set_ingredients",
+    {
+      title: "Set ingredients and tools",
+      description:
+        "Replace the ingredient list and/or tool list on the board without resetting step progress. Omit a list to leave it as it is.",
+      inputSchema: {
+        ingredients: z.array(itemInput).optional(),
+        tools: z.array(itemInput).optional(),
+      },
+    },
+    async ({ ingredients, tools }) =>
+      attempt(() => {
+        board.setItems({ ingredients, tools });
+        return text(board.describe());
       }),
   );
 
