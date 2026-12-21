@@ -7,7 +7,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { WebSocketServer, type WebSocket } from "ws";
 import { Board } from "./board.js";
 import { Cameras } from "./cameras.js";
-import { createMcpServer } from "./mcp.js";
+import { createMcpServer, fillMissingItems } from "./mcp.js";
 import { RecipeStore } from "./recipes.js";
 
 const env = process.env;
@@ -33,6 +33,8 @@ const recipes = env.RECIPES_REPO
       wipDir: env.RECIPES_WIP_DIR || "wip",
     })
   : undefined;
+// A board that went up before ingredient lists existed gets them from the recipe file.
+void fillMissingItems(board, recipes);
 
 // Brute-force guard: after too many wrong keys from one address, refuse that
 // address for a while, even with the right key.

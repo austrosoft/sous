@@ -1,7 +1,13 @@
 // Sous kitchen board. Plain JS, no build step.
 
+import { convertText } from "./units.js";
+
 const $ = (id) => document.getElementById(id);
 const KEY_STORE = "sous.key";
+const UNITS_STORE = "sous.units";
+let units = localStorage.getItem(UNITS_STORE) === "imperial" ? "imperial" : "metric";
+/** Quantities in the chosen units (metric or imperial). */
+const u = (text) => convertText(text, units);
 const EYE_STORE = "sous.eye";
 
 let ws;
@@ -169,8 +175,8 @@ function render() {
   card.classList.toggle("finished", steps.length > 0 && !current);
   if (current) {
     $("current-section").textContent = SECTION_NAME[current.section];
-    $("current-text").textContent = current.text;
-    $("current-detail").textContent = current.detail ?? "";
+    $("current-text").textContent = u(current.text);
+    $("current-detail").textContent = u(current.detail ?? "");
   } else if (steps.length) {
     $("current-section").textContent = "All done";
     $("current-text").textContent = "Time to eat!";
@@ -199,12 +205,12 @@ function render() {
       }
       const t = document.createElement("span");
       t.className = "n-text";
-      t.textContent = s.text;
+      t.textContent = u(s.text);
       li.append(t);
       if (s.detail) {
         const d = document.createElement("span");
         d.className = "n-detail";
-        d.textContent = s.detail;
+        d.textContent = u(s.detail);
         li.append(d);
       }
       return li;
@@ -266,7 +272,16 @@ let stepsTab = "steps"; // "steps" | "ingredients" | "tools"
 function renderStepsList() {
   const steps = orderedSteps();
   const items = { ingredients: state?.ingredients ?? [], tools: state?.tools ?? [] };
-  for (const b of document.querySelectorAll("#steps-sheet [data-tab]")) {
+  for (const b of document.querySelectorAll("#units [data-units]")) {
+  b.addEventListener("click", () => {
+    units = b.dataset.units;
+    localStorage.setItem(UNITS_STORE, units);
+    render();
+    renderStepsList();
+  });
+}
+
+for (const b of document.querySelectorAll("#steps-sheet [data-tab]")) {
     const tab = b.dataset.tab;
     const list = tab === "steps" ? steps : items[tab];
     const left = tab === "steps" ? list.filter((x) => !x.done).length : list.filter((x) => !x.have).length;
@@ -275,6 +290,8 @@ function renderStepsList() {
     b.dataset.count = list.length ? String(left || "✓") : "";
   }
   $("steps-title").textContent = state?.title || "All steps";
+  $("sheet-hint").textContent = stepsTab === "steps" ? "Tap a step to tick it off." : "Tap each one as you get it out.";
+  for (const b of document.querySelectorAll("#units [data-units]")) b.classList.toggle("active", b.dataset.units === units);
   $("full-recipe").hidden = !state?.recipePath;
   const list = $("steps-list");
   list.replaceChildren();
@@ -308,10 +325,6 @@ function renderItems(list, kind, items) {
     list.append(p);
     return;
   }
-  const hint = document.createElement("p");
-  hint.className = "hint items-hint";
-  hint.textContent = "Tap each one as you get it out.";
-  list.append(hint);
   let group;
   for (const it of items) {
     if ((it.group ?? "") !== group) {
@@ -340,22 +353,31 @@ function checkRow(text, detail, done, now, amount) {
   body.className = "s-body";
   const t = document.createElement("span");
   t.className = "s-text";
-  t.textContent = text;
+  t.textContent = u(text);
   body.append(t);
   if (detail) {
     const d = document.createElement("span");
     d.className = "s-detail";
-    d.textContent = detail;
+    d.textContent = u(detail);
     body.append(d);
   }
   row.append(box, body);
   if (amount) {
     const a = document.createElement("span");
     a.className = "s-amount";
-    a.textContent = amount;
+    a.textContent = u(amount);
     row.append(a);
   }
   return row;
+}
+
+for (const b of document.querySelectorAll("#units [data-units]")) {
+  b.addEventListener("click", () => {
+    units = b.dataset.units;
+    localStorage.setItem(UNITS_STORE, units);
+    render();
+    renderStepsList();
+  });
 }
 
 for (const b of document.querySelectorAll("#steps-sheet [data-tab]")) {
