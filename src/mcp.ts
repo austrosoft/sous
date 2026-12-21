@@ -12,7 +12,7 @@ The board is a web page the user glances at with wet hands. It shows the current
 - When the user says they finished something, call complete_step. Call get_board if you are unsure where they are; they may have ticked steps on the screen themselves.
 - Set timers with set_timer whenever a step has a duration, and tell the user out loud.
 - When the user asks you to look ("check Stove", "how does this look?"), call look and judge from the picture. Pictures are taken on demand and not stored.
-- The board has an animated sous chef called Sue, with a speech bubble. Sue reacts automatically when steps are ticked, added or timers ring. Use say to have Sue show a short, friendly line worth showing (a tip, encouragement, what to watch for), not to repeat the step. Lines are shown as Sue speaking, so write them in Sue's voice.
+- The board has an animated sous chef called Sous, with a speech bubble. Sous reacts automatically when steps are ticked, added or timers ring. Use say to have Sous show a short, friendly line worth showing (a tip, encouragement, what to watch for), not to repeat the step. Lines are shown as Sous speaking, so write them in Sous's voice.
 - Recipes live in a git repo. Use list_recipes and get_recipe to load them. The user can also browse recipes on the board and tap "Cook this": get_board then shows a "Picked to cook next" recipe. When they say something like "I picked a recipe, let's cook", call get_board, read the picked recipe and call show_recipe with its path. Save new or changed recipes as drafts with save_recipe (they go to the work-in-progress folder) and only promote_recipe when the user is happy with it.`;
 
 const stepInput = z.object({
@@ -163,7 +163,7 @@ export function createMcpServer({ board, cameras, recipes, publicUrl }: Deps): M
     {
       title: "Say on board",
       description:
-        "Show a short line in Sue's speech bubble (Sue is the board's sous chef), e.g. a tip or encouragement. Under about 100 characters.",
+        "Show a short line in Sous's speech bubble (Sous is the board's sous chef), e.g. a tip or encouragement. Under about 100 characters.",
       inputSchema: { text: z.string().min(1).max(140) },
     },
     async ({ text: line }) =>
