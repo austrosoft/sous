@@ -261,15 +261,29 @@ window.addEventListener("resize", fitCurrent);
 // Timers appearing or the chef's bubble growing also change the card's room.
 new ResizeObserver(() => fitCurrent()).observe($("current"));
 
+let stepsTab = "steps"; // "steps" | "ingredients" | "tools"
+
 function renderStepsList() {
   const steps = orderedSteps();
-  const current = steps.find((s) => !s.done);
+  const items = { ingredients: state?.ingredients ?? [], tools: state?.tools ?? [] };
+  for (const b of document.querySelectorAll("#steps-sheet [data-tab]")) {
+    const tab = b.dataset.tab;
+    const list = tab === "steps" ? steps : items[tab];
+    const left = tab === "steps" ? list.filter((x) => !x.done).length : list.filter((x) => !x.have).length;
+    b.setAttribute("aria-selected", String(tab === stepsTab));
+    b.classList.toggle("active", tab === stepsTab);
+    b.dataset.count = list.length ? String(left || "✓") : "";
+  }
+  $("steps-title").textContent = state?.title || "All steps";
+  $("full-recipe").hidden = !state?.recipePath;
   const list = $("steps-list");
   list.replaceChildren();
+  if (stepsTab !== "steps") return renderItems(list, stepsTab, items[stepsTab]);
   if (!steps.length) {
-    list.textContent = "No steps yet.";
+    list.innerHTML = '<p class="hint">No steps yet.</p>';
     return;
   }
+  const current = steps.find((s) => !s.done);
   for (const section of ["prep", "cook"]) {
     const group = steps.filter((s) => s.section === section);
     if (!group.length) continue;
@@ -277,28 +291,79 @@ function renderStepsList() {
     h.textContent = SECTION_NAME[section];
     list.append(h);
     for (const s of group) {
-      const row = document.createElement("button");
-      row.type = "button";
-      row.className = `step-row${s.done ? " done" : ""}${s === current ? " now" : ""}`;
-      const box = document.createElement("span");
-      box.className = "box";
-      box.textContent = s.done ? "✓" : "";
-      const body = document.createElement("span");
-      const t = document.createElement("span");
-      t.className = "s-text";
-      t.textContent = s.text;
-      body.append(t);
-      if (s.detail) {
-        const d = document.createElement("span");
-        d.className = "s-detail";
-        d.textContent = s.detail;
-        body.append(d);
-      }
-      row.append(box, body);
+      const row = checkRow(s.text, s.detail, s.done, s === current);
       row.addEventListener("click", () => act(s.done ? "reopen" : "done", { step: s.id }));
       list.append(row);
     }
   }
+}
+
+function renderItems(list, kind, items) {
+  if (!items.length) {
+    const p = document.createElement("p");
+    p.className = "hint";
+    p.textContent = state?.title
+      ? `No ${kind} listed yet. Ask Claude: "put the ${kind} on the board".`
+      : "No recipe on the board yet.";
+    list.append(p);
+    return;
+  }
+  const hint = document.createElement("p");
+  hint.className = "hint items-hint";
+  hint.textContent = "Tap each one as you get it out.";
+  list.append(hint);
+  let group;
+  for (const it of items) {
+    if ((it.group ?? "") !== group) {
+      group = it.group ?? "";
+      if (group) {
+        const h = document.createElement("h3");
+        h.textContent = group;
+        list.append(h);
+      }
+    }
+    const row = checkRow(it.text, null, it.have, false, it.amount);
+    row.classList.add("item-row");
+    row.addEventListener("click", () => act("have", { kind, item: it.id, have: !it.have }));
+    list.append(row);
+  }
+}
+
+function checkRow(text, detail, done, now, amount) {
+  const row = document.createElement("button");
+  row.type = "button";
+  row.className = `step-row${done ? " done" : ""}${now ? " now" : ""}`;
+  const box = document.createElement("span");
+  box.className = "box";
+  box.textContent = done ? "✓" : "";
+  const body = document.createElement("span");
+  body.className = "s-body";
+  const t = document.createElement("span");
+  t.className = "s-text";
+  t.textContent = text;
+  body.append(t);
+  if (detail) {
+    const d = document.createElement("span");
+    d.className = "s-detail";
+    d.textContent = detail;
+    body.append(d);
+  }
+  row.append(box, body);
+  if (amount) {
+    const a = document.createElement("span");
+    a.className = "s-amount";
+    a.textContent = amount;
+    row.append(a);
+  }
+  return row;
+}
+
+for (const b of document.querySelectorAll("#steps-sheet [data-tab]")) {
+  b.addEventListener("click", () => {
+    stepsTab = b.dataset.tab;
+    renderStepsList();
+    $("steps-sheet").scrollTop = 0;
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -615,7 +680,13 @@ function chefWatchAlarms() {
 function openSheet(id) {
   for (const s of document.querySelectorAll(".sheet")) s.hidden = s.id !== id;
   $("sheet-backdrop").hidden = false;
-  if (id === "steps-sheet") renderStepsList();
+  if (id === "steps-sheet") {
+    // Before anything is ticked, start on what to gather; once cooking, on the steps.
+    const started = orderedSteps().some((x) => x.done);
+    stepsTab = !started && state?.ingredients?.length ? "ingredients" : "steps";
+    renderStepsList();
+    $("steps-sheet").scrollTop = 0;
+  }
   if (id === "eye-sheet") {
     const cams = state?.cameras ?? [];
     $("eye-cams").textContent = cams.length ? `Already connected: ${cams.join(", ")}` : "";
@@ -1026,6 +1097,12 @@ function updateCookButton() {
 }
 
 $("recipes-btn").addEventListener("click", openRecipes);
+$("full-recipe").addEventListener("click", () => {
+  const path = state?.recipePath;
+  if (!path) return;
+  openRecipes();
+  openRecipe({ path, title: state.title ?? path });
+});
 $("r-back").addEventListener("click", closeRecipes);
 $("r-close").addEventListener("click", closeRecipe);
 $("r-search").addEventListener("input", renderRecipeList);
