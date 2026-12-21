@@ -66,7 +66,7 @@ The token in the path is the authentication, so treat this URL like a password. 
 | `clear_board` | Empties the board |
 | `set_timer` / `adjust_timer` / `cancel_timer` | Manages timers |
 | `list_cameras` | Lists the connected eyes |
-| `look` | Takes one picture with an eye and returns it to Claude |
+| `look` | Takes one full-resolution photo with an eye and returns it to Claude; `region` zooms into part of the frame at native resolution |
 | `list_recipes` / `get_recipe` | Finds (with a loose search) and reads recipes in the repository |
 | `save_recipe` | Commits a recipe, to `wip/` by default |
 | `promote_recipe` | Moves a draft out of `wip/` |
@@ -77,7 +77,9 @@ A typical session: "Let's make the Hungarian duck." Claude calls `get_recipe` an
 ## Tips for the eye phone
 
 - Keep the Sous page open in the foreground. It asks the screen to stay on, but if the phone locks anyway, turn off Auto-Lock while cooking.
-- **Flip** switches between the front and back cameras. **Rename** changes the name Claude uses.
+- **Lens** cycles through the phone's cameras (wide, ultra wide, telephoto, front); the label at the top shows which one and the photo size. On iOS 18.4+ the eye shoots real photos through the phone's photo pipeline; older browsers fall back to video frames.
+- Clean the lens and give it light: the biggest quality wins are a steady mount, a clean lens and a lit pan.
+- **Rename** changes the name Claude uses.
 - If you reload the page, it comes back as the same eye.
 
 ## Development
