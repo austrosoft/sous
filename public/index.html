@@ -105,11 +105,33 @@
       <nav class="toolbar">
         <button id="undo-btn" class="tool" type="button" aria-label="Undo last tick">↶ Undo</button>
         <button id="all-btn" class="tool" type="button">☰ Steps</button>
+        <button id="recipes-btn" class="tool" type="button">📖 Recipes</button>
         <button id="timer-btn" class="tool" type="button">⏱ Timer</button>
         <button id="eye-btn" class="tool" type="button">◉ Eye</button>
         <span id="status" class="status" title="Connection"></span>
       </nav>
 
+    </section>
+
+    <!-- Recipe browser -->
+    <section id="recipes" class="screen recipes" hidden>
+      <header class="r-head">
+        <button id="r-back" class="btn" type="button">← Board</button>
+        <input id="r-search" class="input" type="search" placeholder="Search recipes" autocomplete="off" />
+      </header>
+      <div class="r-body">
+        <div id="r-list" class="r-list"></div>
+        <article id="r-reader" class="r-reader">
+          <div id="r-empty" class="r-empty">Pick a recipe to read it.</div>
+          <div id="r-doc" class="r-doc" hidden>
+            <div class="r-doc-bar">
+              <button id="r-close" class="btn" type="button">← All recipes</button>
+              <button id="r-cook" class="btn primary" type="button">Cook this</button>
+            </div>
+            <div id="r-content" class="r-content"></div>
+          </div>
+        </article>
+      </div>
     </section>
 
     <!-- Eye (camera) -->
