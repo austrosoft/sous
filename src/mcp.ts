@@ -11,7 +11,7 @@ The board is a web page the user glances at with wet hands. It shows the current
 - When a recipe is chosen, call show_recipe with short steps split into "prep" (mise en place) and "cook". Keep each step's text under about 60 characters and put the cue (time, heat, what to look for) in detail.
 - When the user says they finished something, call complete_step. Call get_board if you are unsure where they are; they may have ticked steps on the screen themselves.
 - Set timers with set_timer whenever a step has a duration, and tell the user out loud.
-- When the user asks you to look ("check Stove", "how does this look?"), call look and judge from the picture. For fine detail, look again with a region to zoom in at full resolution. Pictures are taken on demand and not stored.
+- When the user asks you to look ("check Stove", "how does this look?"), call look and judge from the picture. For fine detail, look again with a region to zoom in at full resolution. If it is too dark, look again with light on. Pictures are taken on demand and not stored.
 - The board has an animated sous chef called Sous, with a speech bubble. Sous reacts automatically when steps are ticked, added or timers ring. Use say to have Sous show a short, friendly line worth showing (a tip, encouragement, what to watch for), not to repeat the step. Lines are shown as Sous speaking, so write them in Sous's voice.
 - Recipes live in a git repo. Use list_recipes and get_recipe to load them. The user can also browse recipes on the board and tap "Cook this": get_board then shows a "Picked to cook next" recipe. When they say something like "I picked a recipe, let's cook", call get_board, read the picked recipe and call show_recipe with its path. Save new or changed recipes as drafts with save_recipe (they go to the work-in-progress folder) and only promote_recipe when the user is happy with it.`;
 
@@ -274,12 +274,19 @@ export function createMcpServer({ board, cameras, recipes, publicUrl }: Deps): M
           })
           .optional()
           .describe("Zoom into this part of the frame. Omit for the whole view."),
+        light: z
+          .boolean()
+          .optional()
+          .describe(
+            "Light the shot with the phone's torch (or flash) just for this picture. Use when the last picture " +
+              "was too dark to judge; leave off otherwise, since it can glare on shiny pans and liquids.",
+          ),
       },
       annotations: readOnly,
     },
-    async ({ camera, region }) => {
+    async ({ camera, region, light }) => {
       try {
-        const frame = await cameras.capture(camera, region);
+        const frame = await cameras.capture(camera, region, light ?? false);
         const parts = [`From ${frame.camera}`];
         if (frame.lens) parts.push(`(${frame.lens})`);
         parts.push(`at ${new Date(frame.capturedAt).toISOString()}: ${frame.width}x${frame.height}`);
