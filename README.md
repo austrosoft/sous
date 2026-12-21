@@ -66,7 +66,7 @@ The token in the path is the authentication, so treat this URL like a password. 
 | `clear_board` | Empties the board |
 | `set_timer` / `adjust_timer` / `cancel_timer` | Manages timers |
 | `list_cameras` | Lists the connected eyes |
-| `look` | Takes one full-resolution photo with an eye and returns it to Claude; `region` zooms into part of the frame at native resolution |
+| `look` | Takes one full-resolution photo with an eye and returns it to Claude; `region` zooms into part of the frame at native resolution, `light` turns on the torch or flash for that one shot |
 | `list_recipes` / `get_recipe` | Finds (with a loose search) and reads recipes in the repository |
 | `save_recipe` | Commits a recipe, to `wip/` by default |
 | `promote_recipe` | Moves a draft out of `wip/` |
