@@ -89,6 +89,21 @@ test("Claude's board changes reach screens, and taps reach Claude", async () => 
   screen.ws.close();
 });
 
+test("picking a recipe on the board reaches Claude; browsing without a repo says so", async () => {
+  const screen = await connect();
+  await screen.next("state");
+  const picked = screen.next("state");
+  screen.ws.send(JSON.stringify({ type: "action", action: "pick", path: "taco-bowl.md", title: "Taco bowl" }));
+  assert.equal((await picked).board.picked.path, "taco-bowl.md");
+  const { body } = await call("get_board");
+  assert.match(body.result.content[0].text, /Picked to cook next.*Taco bowl/);
+
+  const err = screen.next("recipeError");
+  screen.ws.send(JSON.stringify({ type: "listRecipes" }));
+  assert.match((await err).message, /RECIPES_REPO/);
+  screen.ws.close();
+});
+
 test("look asks the eye for a picture and returns it as an image", async () => {
   const none = await call("look");
   assert.equal(none.body.result.isError, true);

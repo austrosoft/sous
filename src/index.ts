@@ -165,7 +165,9 @@ type Action =
   | { action: "addTimer"; label: string; seconds: number }
   | { action: "adjustTimer"; timer: string; seconds: number }
   | { action: "dismissTimer"; timer: string }
-  | { action: "cancelTimer"; timer: string };
+  | { action: "cancelTimer"; timer: string }
+  | { action: "pick"; path: string; title: string }
+  | { action: "unpick" };
 
 function applyAction(a: Action): void {
   switch (a.action) {
@@ -192,6 +194,31 @@ function applyAction(a: Action): void {
     case "cancelTimer":
       board.cancelTimer(String(a.timer));
       break;
+    case "pick":
+      board.pick(String(a.path ?? ""), String(a.title ?? ""));
+      break;
+    case "unpick":
+      board.unpick();
+      break;
+  }
+}
+
+/** Recipe browser requests from the board. Replies go to the asking screen only. */
+async function recipeRequest(ws: WebSocket, msg: Record<string, unknown>): Promise<void> {
+  const reply = (m: object) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(m));
+  if (!recipes) {
+    reply({ type: "recipeError", message: "No recipes repo is set up (RECIPES_REPO)." });
+    return;
+  }
+  try {
+    if (msg.type === "listRecipes") {
+      reply({ type: "recipes", list: await recipes.catalog() });
+    } else {
+      const r = await recipes.get(String(msg.path ?? ""));
+      reply({ type: "recipe", path: r.path, content: r.content });
+    }
+  } catch (err) {
+    reply({ type: "recipeError", message: err instanceof Error ? err.message : String(err) });
   }
 }
 
@@ -246,6 +273,10 @@ wss.on("connection", (ws, req) => {
           break;
         case "frame":
           if (eyeId) cameras.deliver(eyeId, msg);
+          break;
+        case "listRecipes":
+        case "getRecipe":
+          void recipeRequest(ws, msg);
           break;
       }
     } catch (err) {

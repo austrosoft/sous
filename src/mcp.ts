@@ -13,7 +13,7 @@ The board is a web page the user glances at with wet hands. It shows the current
 - Set timers with set_timer whenever a step has a duration, and tell the user out loud.
 - When the user asks you to look ("check Stove", "how does this look?"), call look and judge from the picture. Pictures are taken on demand and not stored.
 - The board has an animated sous chef with a speech bubble. It reacts on its own when steps are ticked, added or timers ring. Use say for a short, friendly line worth showing (a tip, encouragement, what to watch for), not to repeat the step.
-- Recipes live in a git repo. Use list_recipes and get_recipe to load them. Save new or changed recipes as drafts with save_recipe (they go to the work-in-progress folder) and only promote_recipe when the user is happy with it.`;
+- Recipes live in a git repo. Use list_recipes and get_recipe to load them. The user can also browse recipes on the board and tap "Cook this": get_board then shows a "Picked to cook next" recipe. When they say something like "I picked a recipe, let's cook", call get_board, read the picked recipe and call show_recipe with its path. Save new or changed recipes as drafts with save_recipe (they go to the work-in-progress folder) and only promote_recipe when the user is happy with it.`;
 
 const stepInput = z.object({
   text: z.string().min(1).describe("Short instruction, e.g. 'Dice 2 shallots finely'."),

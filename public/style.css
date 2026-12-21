@@ -166,6 +166,8 @@ button { font: inherit; color: inherit; }
 .current-detail:empty { display: none; }
 .current.empty { border-left-color: var(--panel-2); }
 .current.empty .current-text { font-size: clamp(24px, 6vw, 40px); color: var(--muted); font-weight: 600; }
+.current.picked { border-left-color: var(--ok); }
+.current.picked .current-text { font-size: clamp(28px, 7vw, 56px); }
 .current.finished { border-left-color: var(--ok); }
 .current.enter > :not(.tick) { animation: slide-up 0.45s ease-out; }
 .current.ticked { animation: flash-ok 0.9s ease-out; }
@@ -200,7 +202,7 @@ button { font: inherit; color: inherit; }
 
 /* ---- Toolbar ---- */
 .toolbar { flex: 0 0 auto; display: flex; gap: 6px; align-items: center; padding-top: 10px; }
-.tool { flex: 1; border: 0; background: transparent; color: var(--muted); font-size: 16px; padding: 10px 4px; border-radius: 12px; cursor: pointer; }
+.tool { flex: 1; white-space: nowrap; border: 0; background: transparent; color: var(--muted); font-size: 16px; padding: 10px 4px; border-radius: 12px; cursor: pointer; }
 .tool:active { background: var(--panel); }
 .status { width: 10px; height: 10px; border-radius: 50%; background: var(--ring); flex: 0 0 auto; }
 .status.on { background: var(--ok); }
@@ -212,6 +214,7 @@ button { font: inherit; color: inherit; }
 
 /* Phone portrait: keep up to three timers on one row so the step keeps its room. */
 @media (orientation: portrait) {
+  .tool { font-size: 15px; padding: 10px 2px; }
   .timer { min-width: 96px; padding: 6px 12px 12px; }
   .timer .t-left { font-size: clamp(34px, min(28cqi, 8vh), 96px); }
 }
@@ -269,6 +272,58 @@ button { font: inherit; color: inherit; }
 .toast {
   position: fixed; left: 50%; top: calc(var(--safe-top) + 12px); transform: translateX(-50%);
   background: var(--panel-2); padding: 10px 16px; border-radius: 12px; font-size: 16px; max-width: 90vw; z-index: 10;
+}
+
+/* ---- Recipe browser ---- */
+/* Unlike the board, this is for reading at leisure, so it scrolls. */
+.recipes { gap: 12px; }
+.r-head { display: flex; gap: 10px; flex: 0 0 auto; }
+.r-head .btn { flex: 0 0 auto; }
+.r-body { flex: 1 1 auto; min-height: 0; display: flex; gap: 14px; }
+.r-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; -webkit-overflow-scrolling: touch; }
+.r-list .hint { padding: 8px 4px; }
+.r-group { color: var(--accent); font-size: 13px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; margin: 8px 4px 0; }
+.r-item {
+  display: block; width: 100%; text-align: left; border: 0; cursor: pointer;
+  background: var(--panel); border-radius: 14px; padding: 12px 14px; border-left: 5px solid transparent;
+}
+.r-item.active { border-left-color: var(--accent); background: var(--panel-2); }
+.r-item.picked { border-left-color: var(--ok); }
+.r-title { display: block; font-size: 19px; font-weight: 650; line-height: 1.25; }
+.r-meta { display: block; font-size: 15px; color: var(--muted); margin-top: 3px; line-height: 1.3; }
+.r-badge { display: inline-block; font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; padding: 2px 8px; border-radius: 999px; background: #3a2f12; color: var(--accent); margin-left: 6px; vertical-align: 2px; }
+.r-badge.ok { background: #143426; color: var(--ok); }
+.r-reader { display: none; flex-direction: column; min-height: 0; }
+.r-empty { margin: auto; color: var(--dim); font-size: 18px; }
+.r-doc { display: flex; flex-direction: column; min-height: 0; flex: 1; gap: 10px; }
+.r-doc-bar { display: flex; gap: 10px; justify-content: space-between; flex: 0 0 auto; }
+.r-cook-done { background: var(--ok) !important; color: #04170e !important; }
+.r-content {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; background: var(--panel); border-radius: var(--radius);
+  padding: 4px 20px 24px; font-size: 18px; line-height: 1.5; -webkit-overflow-scrolling: touch;
+}
+.r-content h1 { font-size: 28px; line-height: 1.2; color: var(--accent); margin: 18px 0 10px; }
+.r-content h2 { font-size: 21px; margin: 22px 0 6px; }
+.r-content h3 { font-size: 18px; margin: 16px 0 4px; color: var(--muted); }
+.r-content p { margin: 8px 0; }
+.r-content ul, .r-content ol { margin: 6px 0; padding-left: 24px; }
+.r-content li { margin: 4px 0; }
+.r-content strong { color: #ffd98a; }
+.r-content code { background: var(--panel-2); padding: 1px 6px; border-radius: 6px; font-size: 0.9em; }
+.r-content blockquote { margin: 8px 0; padding: 4px 14px; border-left: 4px solid var(--panel-2); color: var(--muted); }
+.r-content table { border-collapse: collapse; margin: 10px 0; font-size: 16px; }
+.r-content th, .r-content td { border-bottom: 1px solid #2c3139; padding: 6px 10px; text-align: left; vertical-align: top; }
+
+/* Phone: list or reader, one at a time. */
+.recipes.reading .r-list { display: none; }
+.recipes.reading .r-reader { display: flex; flex: 1 1 auto; }
+
+/* Laptop / iPad landscape: list on the left, recipe on the right. */
+@media (orientation: landscape) and (min-width: 700px) {
+  .r-list { flex: 0 0 min(38%, 420px); }
+  .r-reader, .recipes.reading .r-reader { display: flex; flex: 1 1 auto; }
+  .recipes.reading .r-list { display: flex; }
+  #r-close { visibility: hidden; }
 }
 
 @media (prefers-reduced-motion: reduce) {

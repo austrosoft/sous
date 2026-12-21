@@ -17,6 +17,14 @@ export interface RecipeEntry {
   wip: boolean;
 }
 
+export interface CatalogEntry extends RecipeEntry {
+  /** From the README's recipe table, when the recipe is listed there. */
+  lastMade?: string;
+  /** Epoch ms of lastMade, for sorting. */
+  lastMadeAt?: number;
+  verdict?: string;
+}
+
 interface TreeItem {
   path: string;
   type: string;
@@ -67,14 +75,16 @@ export class RecipeStore {
     return repo.default_branch;
   }
 
-  private async tree(): Promise<TreeItem[]> {
+  private async fullTree(): Promise<TreeItem[]> {
     const branch = await this.branch();
     const tree = await this.ghJson<{ tree: TreeItem[] }>(
       `/repos/${this.cfg.repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
     );
-    return tree.tree.filter(
-      (t) => t.type === "blob" && t.path.toLowerCase().endsWith(".md") && !/(^|\/)readme\.md$/i.test(t.path),
-    );
+    return tree.tree.filter((t) => t.type === "blob" && t.path.toLowerCase().endsWith(".md"));
+  }
+
+  private async tree(): Promise<TreeItem[]> {
+    return (await this.fullTree()).filter((t) => !/(^|\/)readme\.md$/i.test(t.path));
   }
 
   private async blob(sha: string): Promise<string> {
@@ -107,6 +117,32 @@ export class RecipeStore {
         .sort((a, b) => b.score - a.score);
     }
     return results.map((f) => ({ path: f.item.path, title: f.title, wip: this.isWip(f.item.path) }));
+  }
+
+  /**
+   * Everything the board's recipe browser shows: drafts first, then recipes
+   * by when they were last made (from the README's table), newest first.
+   */
+  async catalog(): Promise<CatalogEntry[]> {
+    const [list, all] = await Promise.all([this.list(), this.fullTree()]);
+    const readme = all.find((t) => /^readme\.md$/i.test(t.path));
+    const rows = readme ? readmeRows(await this.blob(readme.sha)) : new Map<string, ReadmeRow>();
+    const entries: CatalogEntry[] = list.map((r) => {
+      const row = rows.get(r.path);
+      const at = row?.lastMade ? Date.parse(row.lastMade) : NaN;
+      return {
+        ...r,
+        ...(row?.lastMade ? { lastMade: row.lastMade } : {}),
+        ...(Number.isFinite(at) ? { lastMadeAt: at } : {}),
+        ...(row?.verdict ? { verdict: row.verdict } : {}),
+      };
+    });
+    return entries.sort(
+      (a, b) =>
+        Number(b.wip) - Number(a.wip) ||
+        (b.lastMadeAt ?? -Infinity) - (a.lastMadeAt ?? -Infinity) ||
+        a.title.localeCompare(b.title),
+    );
   }
 
   async get(path: string): Promise<{ path: string; content: string; sha: string }> {
@@ -172,6 +208,28 @@ export class RecipeStore {
     await this.remove(draft.path, `Remove draft ${draft.path} (promoted to ${target})`);
     return saved;
   }
+}
+
+interface ReadmeRow {
+  lastMade?: string;
+  verdict?: string;
+}
+
+/**
+ * Reads rows like `| [Taco bowl](taco-bowl.md) | 5 Dec 2026 | Very good |`
+ * from the README, keyed by the linked file path.
+ */
+export function readmeRows(text: string): Map<string, ReadmeRow> {
+  const rows = new Map<string, ReadmeRow>();
+  for (const line of text.split("\n")) {
+    if (!line.trim().startsWith("|")) continue;
+    const cells = line.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+    const link = /\]\(([^)]+\.md)\)/i.exec(cells[0] ?? "");
+    if (!link) continue;
+    const clean = (c?: string) => (c && c !== "–" && c !== "-" ? c : undefined);
+    rows.set(link[1].replace(/^\.\//, ""), { lastMade: clean(cells[1]), verdict: clean(cells[2]) });
+  }
+  return rows;
 }
 
 export function normalisePath(path: string): string {
