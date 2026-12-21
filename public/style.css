@@ -151,7 +151,7 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
 @keyframes pop-in { from { transform: scale(0.85) translateY(-8px); opacity: 0; } to { transform: none; opacity: 1; } }
 @keyframes breathe { 50% { opacity: 0.35; } }
 
-/* ---- Sous, the chef character ---- */
+/* ---- Sous, the chef: a happy little pot ---- */
 .chef-bar {
   --chef: 72px;
   flex: 0 0 auto; display: grid; align-items: center; column-gap: 10px; row-gap: 6px;
@@ -159,46 +159,50 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
 }
 .chef { grid-area: chef; width: var(--chef); height: calc(var(--chef) * 1.1); align-self: end; filter: drop-shadow(0 10px 18px rgba(0, 0, 0, 0.45)); }
 .chef svg { width: 100%; height: 100%; overflow: visible; display: block; }
-.chef .c-body { transform-box: view-box; transform-origin: 50% 100%; animation: bob 3.2s ease-in-out infinite; }
-.chef .c-head { transform-box: view-box; transform-origin: 60px 98px; animation: tilt 7s ease-in-out infinite; }
-.chef .c-hat { transform-box: view-box; transform-origin: 60px 48px; }
+.chef .c-body { transform-box: view-box; transform-origin: 60px 128px; animation: squish 3.2s ease-in-out infinite; }
+.chef .c-hat { transform-box: view-box; transform-origin: 60px 66px; }
+.chef .c-head { transform-box: view-box; transform-origin: 60px 98px; animation: look 8s ease-in-out infinite; }
 .chef .c-eyes-open { transform-box: fill-box; transform-origin: center; animation: blink 4.6s infinite; }
 .chef .c-eyes-happy, .chef .c-mouth-o, .chef .c-pad, .chef .c-sparkles { opacity: 0; }
-.chef .c-pad, .chef .c-sparkles, .chef .c-eyes-happy, .chef .c-mouth-o, .chef .c-spoon { transition: opacity 0.2s; }
-.chef .c-spoon { transform-box: view-box; transform-origin: 24px 116px; animation: stir 3.2s ease-in-out infinite; }
-.chef .c-pencil { transform-box: view-box; transform-origin: 100px 112px; }
+.chef .c-pad, .chef .c-sparkles, .chef .c-eyes-happy, .chef .c-mouth-o { transition: opacity 0.2s; }
+.chef .c-pencil { transform-box: view-box; transform-origin: 108px 110px; }
 .chef .c-sparkles path { transform-box: fill-box; transform-origin: center; }
+.chef .c-steam path { opacity: 0; transform-box: fill-box; transform-origin: 50% 100%; animation: steam 3.6s ease-out infinite; }
+.chef .c-steam path:nth-child(2) { animation-delay: 1.2s; }
+.chef .c-steam path:nth-child(3) { animation-delay: 2.4s; }
 
 .chef.happy .c-body { animation: hop 0.55s var(--spring) 2; }
+.chef.happy .c-hat { animation: lid-pop 0.55s var(--spring) 2; }
 .chef.happy .c-eyes-open { opacity: 0; }
 .chef.happy .c-eyes-happy, .chef.happy .c-sparkles { opacity: 1; }
-.chef.happy .c-spoon { animation: wave 0.35s ease-in-out infinite alternate; }
 .chef.happy .c-sparkles path { animation: twinkle 0.9s ease-in-out infinite alternate; }
 .chef.happy .c-sparkles path:nth-child(2) { animation-delay: 0.3s; }
 .chef.happy .c-sparkles path:nth-child(3) { animation-delay: 0.6s; }
 
 .chef.writing .c-pad { opacity: 1; }
-.chef.writing .c-head { animation: none; transform: rotate(6deg) translateY(2px); transition: transform 0.3s; }
+.chef.writing .c-head { animation: none; transform: translate(3px, 1px); transition: transform 0.3s; }
 .chef.writing .c-pencil { animation: scribble 0.35s ease-in-out infinite alternate; }
 
+/* Boiling over: rattling lid, fast steam. */
 .chef.alarm .c-body { animation: shake 0.25s linear infinite; }
+.chef.alarm .c-hat { animation: rattle 0.16s linear infinite alternate; }
+.chef.alarm .c-steam path { animation-duration: 0.9s; stroke-width: 4.5; }
 .chef.alarm .c-smile { opacity: 0; }
 .chef.alarm .c-mouth-o { opacity: 1; }
-.chef.alarm .c-spoon { animation: wave 0.18s ease-in-out infinite alternate; }
-.chef.alarm .c-hat { animation: hat-jump 0.5s ease-in-out infinite alternate; }
 
 .chef.talking .c-smile { animation: talk 0.18s ease-in-out infinite alternate; transform-box: fill-box; transform-origin: center; }
+.chef.talking .c-steam path { animation-duration: 1.8s; }
 
-@keyframes bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-3px); } }
-@keyframes tilt { 0%, 100% { transform: rotate(0); } 30% { transform: rotate(-3deg); } 60% { transform: rotate(2deg); } }
-@keyframes stir { 0%, 100% { transform: rotate(0); } 50% { transform: rotate(-8deg); } }
-@keyframes wave { from { transform: rotate(-18deg); } to { transform: rotate(10deg); } }
+@keyframes squish { 0%, 100% { transform: scale(1, 1); } 50% { transform: scale(1.02, 0.975); } }
+@keyframes look { 0%, 40%, 100% { transform: translateX(0); } 48%, 58% { transform: translateX(-3px); } 66%, 76% { transform: translateX(3px); } }
+@keyframes steam { 0% { opacity: 0; transform: translateY(8px) scaleY(0.6); } 30% { opacity: 0.45; } 100% { opacity: 0; transform: translateY(-10px) scaleY(1.1); } }
+@keyframes lid-pop { 0%, 100% { transform: translateY(0) rotate(0); } 35% { transform: translateY(-14px) rotate(-8deg); } 65% { transform: translateY(-2px) rotate(3deg); } }
+@keyframes rattle { from { transform: translateY(-3px) rotate(-4deg); } to { transform: translateY(-1px) rotate(4deg); } }
 @keyframes blink { 0%, 94%, 100% { transform: scaleY(1); } 96% { transform: scaleY(0.1); } }
-@keyframes hop { 0%, 100% { transform: translateY(0) scaleY(1); } 30% { transform: translateY(-14px) scaleY(1.04); } 60% { transform: translateY(0) scaleY(0.95); } }
+@keyframes hop { 0%, 100% { transform: translateY(0) scaleY(1); } 30% { transform: translateY(-12px) scale(0.96, 1.05); } 60% { transform: translateY(0) scale(1.05, 0.93); } }
 @keyframes twinkle { from { transform: scale(0.5) rotate(0); } to { transform: scale(1.2) rotate(30deg); } }
 @keyframes scribble { from { transform: translate(-3px, 0) rotate(-4deg); } to { transform: translate(3px, 2px) rotate(4deg); } }
 @keyframes shake { 0%, 100% { transform: rotate(0); } 25% { transform: rotate(-4deg); } 75% { transform: rotate(4deg); } }
-@keyframes hat-jump { from { transform: translateY(0); } to { transform: translateY(-6px); } }
 @keyframes talk { from { transform: scaleY(1); } to { transform: scaleY(1.6); } }
 
 .bubble {
