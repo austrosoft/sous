@@ -421,7 +421,7 @@ $("sound-hint").hidden = false;
 
 
 // ---------------------------------------------------------------------------
-// Sue, the sous chef: an animated character that reacts to what happens on the
+// Sous, the sous chef: an animated character that reacts to what happens on the
 // board and "writes" new steps in, so the board feels like someone is with you.
 
 const MOODS = ["idle", "happy", "writing", "alarm"];
@@ -498,8 +498,8 @@ function chefReact(prev, next) {
 
   if (!prev) {
     if (next.note && Date.now() - next.note.at < 120_000) say(next.note.text);
-    else if (!steps.length) say("Hi, I'm Sue! Ask Claude for a recipe and I'll write it up here.", { mood: "happy" });
-    else if (current) say(`Hey, it's Sue. We're on: ${current.text}`);
+    else if (!steps.length) say("Hi, I'm Sous! Ask Claude for a recipe and I'll write it up here.", { mood: "happy" });
+    else if (current) say(`Hey, it's Sous. We're on: ${current.text}`);
     else say("All done. Enjoy your meal!", { mood: "happy" });
     for (const t of ringingTimers()) ringingSeen.add(t.id);
     return;

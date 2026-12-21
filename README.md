@@ -3,7 +3,7 @@
 A cooking companion for Claude. Sous gives Claude a **shared kitchen board** you can glance at with wet hands, and **camera "eyes"** it can look through when you ask.
 
 - **Board:** a phone-, tablet- and laptop-friendly web page that shows the current step large, the next steps smaller, and timers pinned to the top. It's dark, has big text, and fits on one screen with no scrolling. Tap **Done** to tick a step, or let Claude tick it. Every open screen stays in sync.
-- **Sue:** the board's animated sous chef. Sue greets you, cheers when you tick a step, writes new steps in, and shouts when a timer rings. Claude can put a line in Sue's speech bubble.
+- **Sous:** the board's animated sous chef. Sous greets you, cheers when you tick a step, writes new steps in, and shouts when a timer rings. Claude can put a line in Sous's speech bubble.
 - **Eyes:** open the same page on a spare phone, tap **Eye**, name it (for example *Stove*), and prop it up. When you say "Claude, check Stove", Claude takes one picture and judges it. Pictures are taken only on request and are never stored.
 - **Timers:** set them on the board or by voice through Claude. They ring and flash on every screen.
 - **Recipes (optional):** Claude reads Markdown recipes from a GitHub repository, saves drafts to a `wip/` folder, and promotes them when you're happy with them. On the board, **📖 Recipes** lists everything in the repository (drafts first, then by last made, with the verdict from the recipes README) and shows each one in full. **Cook this** marks a recipe as picked; say "I picked a recipe, let's cook" and Claude turns it into steps.
