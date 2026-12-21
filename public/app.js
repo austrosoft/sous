@@ -117,7 +117,7 @@ function handle(msg) {
       break;
     }
     case "capture":
-      captureFrame(msg.reqId, msg.region);
+      captureFrame(msg.reqId, msg.region, msg.light === true);
       break;
     case "eye":
       if (eye) {
@@ -756,7 +756,12 @@ async function setupPhoto(track) {
   try {
     const capture = new ImageCapture(track);
     const caps = await capture.getPhotoCapabilities().catch(() => ({}));
-    eye.photo = { capture, width: caps.imageWidth?.max, height: caps.imageHeight?.max };
+    eye.photo = {
+      capture,
+      width: caps.imageWidth?.max,
+      height: caps.imageHeight?.max,
+      flash: Array.isArray(caps.fillLightMode) && caps.fillLightMode.includes("flash"),
+    };
   } catch {
     eye.photo = null;
   }
@@ -790,12 +795,41 @@ function withTimeout(promise, ms) {
   return Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), ms))]);
 }
 
+function hasTorch() {
+  const track = eye?.stream.getVideoTracks()[0];
+  return Boolean(track?.getCapabilities?.().torch);
+}
+
+async function setTorch(on) {
+  const track = eye?.stream.getVideoTracks()[0];
+  await track.applyConstraints({ advanced: [{ torch: on }] });
+}
+
+/**
+ * Light for one picture. Prefers the torch (steady light the camera can meter
+ * for, and it works for video frames too), else the photo flash.
+ * Returns how the picture was lit: "torch", "flash" or "" (no light).
+ */
+async function lightUp() {
+  if (hasTorch()) {
+    try {
+      await setTorch(true);
+      await new Promise((r) => setTimeout(r, 800)); // let exposure and focus settle
+      return "torch";
+    } catch {
+      // fall through to the flash
+    }
+  }
+  return eye.photo?.flash ? "flash" : "";
+}
+
 /** Best still the camera can give: a full-resolution photo, else a video frame. */
-async function grabStill() {
+async function grabStill(light) {
   const p = eye.photo;
   if (p) {
     try {
       const settings = p.width && p.height ? { imageWidth: p.width, imageHeight: p.height } : {};
+      if (p.flash) settings.fillLightMode = light === "flash" ? "flash" : "off";
       const blob = await withTimeout(p.capture.takePhoto(settings), 6000);
       const image = await createImageBitmap(blob); // honours EXIF rotation
       return { image, source: "photo", width: image.width, height: image.height };
@@ -812,15 +846,26 @@ function clamp01(n) {
   return Math.min(1, Math.max(0, Number(n) || 0));
 }
 
-async function captureFrame(reqId, region) {
+async function captureFrame(reqId, region, wantLight) {
   if (!eye) {
     send({ type: "frame", reqId, error: "camera not ready" });
     return;
   }
   const flash = $("eye-flash");
   flash.classList.add("on");
+  let unlit = false;
   try {
-    const still = await grabStill();
+    let light = "";
+    if (wantLight) {
+      light = await lightUp();
+      if (!light) unlit = true;
+    }
+    let still;
+    try {
+      still = await grabStill(light);
+    } finally {
+      if (light === "torch") setTorch(false).catch(() => {});
+    }
     const fullW = still.width;
     const fullH = still.height;
     // Optional crop, as fractions of the full picture, so Claude can zoom in
@@ -841,7 +886,8 @@ async function captureFrame(reqId, region) {
     ctx.drawImage(still.image, sx, sy, sw, sh, 0, 0, w, h);
     still.image.close?.();
     const data = canvas.toDataURL("image/jpeg", 0.92);
-    send({ type: "frame", reqId, data, width: w, height: h, source: `${still.source} ${fullW}x${fullH}`, lens: eye.label });
+    const lit = light ? ` with the ${light}` : unlit ? " (no flash or torch on this camera)" : "";
+    send({ type: "frame", reqId, data, width: w, height: h, source: `${still.source} ${fullW}x${fullH}${lit}`, lens: eye.label });
     $("eye-quality").textContent = `${eye.label || "Camera"} · ${still.source === "photo" ? "Photo" : "Video frame"} ${fullW}×${fullH}`;
     $("eye-status").textContent = `Claude looked at ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
   } catch (err) {
