@@ -31,6 +31,8 @@ export interface BoardState {
   timers: Timer[];
   /** A short line from the sous chef, shown in its speech bubble. */
   note?: { text: string; at: number } | null;
+  /** A recipe someone picked in the board's recipe browser, waiting for Claude to set it up. */
+  picked?: { path: string; title: string; at: number } | null;
   /** Bumped on every change so clients can ignore stale updates. */
   version: number;
 }
@@ -118,6 +120,7 @@ export class Board extends EventEmitter {
     this.state.title = input.title;
     this.state.recipePath = input.recipePath ?? null;
     this.state.note = null;
+    this.state.picked = null;
     this.state.steps = [
       ...input.prep.map((s) => this.makeStep("prep", s)),
       ...input.cook.map((s) => this.makeStep("cook", s)),
@@ -130,6 +133,20 @@ export class Board extends EventEmitter {
     const t = text.trim().slice(0, 140);
     if (!t) throw new Error("Nothing to say.");
     this.state.note = { text: t, at: Date.now() };
+    this.commit();
+  }
+
+  /** Mark a recipe as chosen on the board, for Claude to turn into steps. */
+  pick(path: string, title: string): void {
+    const p = path.trim();
+    if (!p) throw new Error("No recipe path.");
+    this.state.picked = { path: p, title: title.trim().slice(0, 200) || p, at: Date.now() };
+    this.commit();
+  }
+
+  unpick(): void {
+    if (!this.state.picked) return;
+    this.state.picked = null;
     this.commit();
   }
 
@@ -255,6 +272,13 @@ export class Board extends EventEmitter {
       }
     }
     if (this.state.steps.length && !current) lines.push("", "All steps done.");
+    if (this.state.picked) {
+      const p = this.state.picked;
+      lines.push(
+        "",
+        `Picked to cook next (chosen on the board): ${p.title} — ${p.path}. Read it with get_recipe and put it up with show_recipe (recipe_path "${p.path}") when the user is ready.`,
+      );
+    }
     if (this.state.timers.length) {
       lines.push("", "Timers:");
       for (const t of this.state.timers) {

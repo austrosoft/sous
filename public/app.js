@@ -36,7 +36,7 @@ function key() {
 }
 
 function showScreen(id) {
-  for (const s of ["login", "board", "eye"]) $(s).hidden = s !== id;
+  for (const s of ["login", "board", "eye", "recipes"]) $(s).hidden = s !== id;
 }
 
 $("login-form").addEventListener("submit", (e) => {
@@ -107,9 +107,13 @@ function handle(msg) {
       state = msg.board;
       state.cameras = msg.cameras;
       clockSkew = msg.serverNow - Date.now();
-      if (!eye) showScreen("board");
+      if (!eye && $("recipes").hidden) showScreen("board");
       render();
       if (!prev || msg.board.version !== prev.version) chefReact(prev, state);
+      if (!$("recipes").hidden) {
+        renderRecipeList();
+        updateCookButton();
+      }
       break;
     }
     case "capture":
@@ -125,6 +129,11 @@ function handle(msg) {
       break;
     case "error":
       toast(msg.message);
+      break;
+    case "recipes":
+    case "recipe":
+    case "recipeError":
+      handleRecipeMessage(msg);
       break;
   }
 }
@@ -155,7 +164,8 @@ function render() {
   }
 
   const card = $("current");
-  card.classList.toggle("empty", !steps.length);
+  card.classList.toggle("empty", !steps.length && !state.picked);
+  card.classList.toggle("picked", !steps.length && !!state.picked);
   card.classList.toggle("finished", steps.length > 0 && !current);
   if (current) {
     $("current-section").textContent = SECTION_NAME[current.section];
@@ -165,9 +175,13 @@ function render() {
     $("current-section").textContent = "All done";
     $("current-text").textContent = "Time to eat 🍽";
     $("current-detail").textContent = "";
+  } else if (state.picked) {
+    $("current-section").textContent = "Picked";
+    $("current-text").textContent = state.picked.title;
+    $("current-detail").textContent = "Tell Claude: “I picked a recipe, let's cook.”";
   } else {
     $("current-section").textContent = "";
-    $("current-text").textContent = "No recipe yet. Ask Claude to put one on the board.";
+    $("current-text").textContent = "No recipe yet. Ask Claude, or pick one from 📖 Recipes.";
     const cams = state.cameras?.length ? `Eyes connected: ${state.cameras.join(", ")}` : "";
     $("current-detail").textContent = cams;
   }
@@ -526,6 +540,9 @@ function chefReact(prev, next) {
     say(`Timer on: ${t.label}, ${fmt(t.durationSec)}. I'll shout when it's done.`);
   }
   if (newNote) say(next.note.text, { ms: 3000 });
+  if (next.picked && next.picked.at !== prev.picked?.at) {
+    say("Good choice! Tell Claude “let's cook” when you're ready.", { mood: "happy", ms: 3000 });
+  }
 }
 
 function prevCurrentId(board) {
@@ -718,6 +735,228 @@ $("eye-rename").addEventListener("click", () => {
   const name = prompt("Name this eye", eye?.name ?? "");
   if (name?.trim()) send({ type: "renameEye", name: name.trim() });
 });
+
+// ---------------------------------------------------------------------------
+// Recipe browser: read what's in the recipes repo and pick one to cook.
+
+let catalog = null; // [{ path, title, wip, lastMade, verdict }]
+let reading = null; // { path, title }
+
+function openRecipes() {
+  closeSheets();
+  showScreen("recipes");
+  renderRecipeList();
+  send({ type: "listRecipes" }); // always refresh: Claude may have saved new ones
+}
+
+function closeRecipes() {
+  showScreen("board");
+  render();
+}
+
+function renderRecipeList() {
+  const list = $("r-list");
+  list.replaceChildren();
+  if (!catalog) {
+    list.innerHTML = '<p class="hint">Loading recipes…</p>';
+    return;
+  }
+  const q = fold($("r-search").value.trim());
+  const shown = catalog.filter((r) => !q || q.split(/\s+/).every((w) => fold(`${r.title} ${r.path} ${r.verdict ?? ""}`).includes(w)));
+  if (!shown.length) {
+    list.innerHTML = `<p class="hint">${catalog.length ? "Nothing matches." : "No recipes in the repo yet."}</p>`;
+    return;
+  }
+  let group;
+  for (const r of shown) {
+    const g = r.wip ? "Drafts" : r.lastMade ? "Recipes" : "Notes and others";
+    if (g !== group) {
+      group = g;
+      const h = document.createElement("div");
+      h.className = "r-group";
+      h.textContent = g;
+      list.append(h);
+    }
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "r-item";
+    b.classList.toggle("active", reading?.path === r.path);
+    b.classList.toggle("picked", state?.picked?.path === r.path);
+    const t = document.createElement("span");
+    t.className = "r-title";
+    t.textContent = r.title;
+    if (state?.picked?.path === r.path) t.append(badge("Picked", "ok"));
+    else if (r.wip) t.append(badge("Draft"));
+    b.append(t);
+    const meta = [r.lastMade && `Made ${r.lastMade}`, r.verdict].filter(Boolean).join(" · ");
+    if (meta) {
+      const m = document.createElement("span");
+      m.className = "r-meta";
+      m.textContent = meta;
+      b.append(m);
+    }
+    b.addEventListener("click", () => openRecipe(r));
+    list.append(b);
+  }
+}
+
+function badge(text, cls = "") {
+  const s = document.createElement("span");
+  s.className = `r-badge ${cls}`;
+  s.textContent = text;
+  return s;
+}
+
+function fold(s) {
+  return s.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase().replace(/ł/g, "l");
+}
+
+function openRecipe(r) {
+  reading = { path: r.path, title: r.title };
+  $("recipes").classList.add("reading");
+  $("r-empty").hidden = true;
+  $("r-doc").hidden = false;
+  $("r-content").innerHTML = '<p class="hint">Loading…</p>';
+  $("r-content").scrollTop = 0;
+  updateCookButton();
+  renderRecipeList();
+  send({ type: "getRecipe", path: r.path });
+}
+
+function closeRecipe() {
+  reading = null;
+  $("recipes").classList.remove("reading");
+  $("r-doc").hidden = true;
+  $("r-empty").hidden = false;
+  renderRecipeList();
+}
+
+function updateCookButton() {
+  const picked = reading && state?.picked?.path === reading.path;
+  const btn = $("r-cook");
+  btn.textContent = picked ? "Picked ✓ · tap to undo" : "Cook this";
+  btn.classList.toggle("r-cook-done", !!picked);
+}
+
+$("recipes-btn").addEventListener("click", openRecipes);
+$("r-back").addEventListener("click", closeRecipes);
+$("r-close").addEventListener("click", closeRecipe);
+$("r-search").addEventListener("input", renderRecipeList);
+$("r-cook").addEventListener("click", () => {
+  if (!reading) return;
+  if (state?.picked?.path === reading.path) act("unpick");
+  else {
+    act("pick", { path: reading.path, title: reading.title });
+    setTimeout(closeRecipes, 400);
+  }
+});
+
+function handleRecipeMessage(msg) {
+  if (msg.type === "recipes") {
+    catalog = msg.list;
+    renderRecipeList();
+  } else if (msg.type === "recipe") {
+    if (reading?.path !== msg.path) return;
+    $("r-content").innerHTML = markdown(msg.content);
+  } else if (msg.type === "recipeError") {
+    if (!catalog) $("r-list").innerHTML = "";
+    toast(msg.message);
+    if (reading) $("r-content").innerHTML = "";
+  }
+}
+
+// A small Markdown renderer for recipe files. Everything is escaped first, so
+// recipe text can never inject markup.
+function esc(s) {
+  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+
+function inline(s) {
+  return esc(s)
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[^*\w])\*([^*\s][^*]*)\*/g, "$1<em>$2</em>")
+    .replace(/(^|\W)_([^_\s][^_]*)_(?=\W|$)/g, "$1<em>$2</em>")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+}
+
+function markdown(src) {
+  const out = [];
+  const lists = []; // stack of { tag, indent }
+  let para = [];
+  const flushPara = () => {
+    if (para.length) out.push(`<p>${inline(para.join(" "))}</p>`);
+    para = [];
+  };
+  const closeLists = (indent = -1) => {
+    while (lists.length && lists[lists.length - 1].indent > indent) out.push(`</li></${lists.pop().tag}>`);
+  };
+  const lines = src.replace(/\r/g, "").split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.trim()) {
+      flushPara();
+      continue;
+    }
+    const h = /^(#{1,6})\s+(.*)$/.exec(line);
+    const li = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(line);
+    if (h) {
+      flushPara();
+      closeLists();
+      const level = Math.min(h[1].length, 3);
+      out.push(`<h${level}>${inline(h[2])}</h${level}>`);
+    } else if (li) {
+      flushPara();
+      const indent = li[1].replace(/\t/g, "    ").length;
+      const tag = /\d/.test(li[2]) ? "ol" : "ul";
+      const top = lists[lists.length - 1];
+      if (!top || indent > top.indent) {
+        lists.push({ tag, indent });
+        out.push(`<${tag}><li>`);
+      } else {
+        closeLists(indent);
+        const cur = lists[lists.length - 1];
+        if (cur && cur.tag === tag) out.push("</li><li>");
+        else {
+          if (cur) out.push(`</li></${lists.pop().tag}>`);
+          lists.push({ tag, indent });
+          out.push(`<${tag}><li>`);
+        }
+      }
+      out.push(inline(li[3]));
+    } else if (/^\s*\|/.test(line)) {
+      flushPara();
+      closeLists();
+      const rows = [];
+      while (i < lines.length && /^\s*\|/.test(lines[i])) rows.push(lines[i++]);
+      i--;
+      const cells = (r) => r.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+      const body = rows.filter((r) => !/^\s*\|[\s:|-]+\|\s*$/.test(r));
+      const [head, ...rest] = body;
+      out.push(
+        `<table><thead><tr>${cells(head).map((c) => `<th>${inline(c)}</th>`).join("")}</tr></thead><tbody>` +
+          rest.map((r) => `<tr>${cells(r).map((c) => `<td>${inline(c)}</td>`).join("")}</tr>`).join("") +
+          "</tbody></table>",
+      );
+    } else if (/^>\s?/.test(line)) {
+      flushPara();
+      closeLists();
+      out.push(`<blockquote>${inline(line.replace(/^>\s?/, ""))}</blockquote>`);
+    } else if (/^\s*([-*_])\s*\1\s*\1[\s\1]*$/.test(line)) {
+      flushPara();
+      closeLists();
+      out.push("<hr />");
+    } else if (lists.length && /^\s+/.test(line)) {
+      out.push(` ${inline(line.trim())}`); // continuation of a list item
+    } else {
+      closeLists();
+      para.push(line.trim());
+    }
+  }
+  flushPara();
+  closeLists();
+  return out.join("");
+}
 
 // ---------------------------------------------------------------------------
 
