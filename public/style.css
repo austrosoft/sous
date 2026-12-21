@@ -464,6 +464,8 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
 .eye-name { padding: 8px 16px; border-radius: 999px; font-family: var(--round); font-size: 22px; font-weight: 700; display: inline-flex; align-items: center; gap: 10px; }
 .eye-name::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--ring); box-shadow: 0 0 10px var(--ring); animation: breathe 1.6s ease-in-out infinite; }
 .eye-status { padding: 6px 14px; border-radius: 999px; font-size: 14px; color: var(--muted); }
+.eye-info { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; min-width: 0; }
+.eye-info .eye-status:empty { display: none; }
 .eye-actions { position: absolute; bottom: calc(var(--safe-bottom) + 14px); left: 12px; right: 12px; display: flex; gap: 8px; }
 .eye-actions .btn { flex: 1; font-size: 16px; }
 .eye-flash { position: absolute; inset: 0; border: 0 solid var(--accent); pointer-events: none; transition: border-width 0.15s; }
