@@ -12,6 +12,7 @@ The board is a web page the user glances at with wet hands. It shows the current
 - When the user says they finished something, call complete_step. Call get_board if you are unsure where they are; they may have ticked steps on the screen themselves.
 - Set timers with set_timer whenever a step has a duration, and tell the user out loud.
 - When the user asks you to look ("check Stove", "how does this look?"), call look and judge from the picture. Pictures are taken on demand and not stored.
+- The board has an animated sous chef with a speech bubble. It reacts on its own when steps are ticked, added or timers ring. Use say for a short, friendly line worth showing (a tip, encouragement, what to watch for), not to repeat the step.
 - Recipes live in a git repo. Use list_recipes and get_recipe to load them. Save new or changed recipes as drafts with save_recipe (they go to the work-in-progress folder) and only promote_recipe when the user is happy with it.`;
 
 const stepInput = z.object({
@@ -154,6 +155,21 @@ export function createMcpServer({ board, cameras, recipes, publicUrl }: Deps): M
       attempt(() => {
         const s = board.removeStep(step);
         return text(`Removed: ${s.text}`);
+      }),
+  );
+
+  server.registerTool(
+    "say",
+    {
+      title: "Say on board",
+      description:
+        "Show a short line in the sous chef's speech bubble on the board, e.g. a tip or encouragement. Under about 100 characters.",
+      inputSchema: { text: z.string().min(1).max(140) },
+    },
+    async ({ text: line }) =>
+      attempt(() => {
+        board.say(line);
+        return text("Shown on the board.");
       }),
   );
 
