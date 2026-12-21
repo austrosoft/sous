@@ -114,7 +114,7 @@ export class Cameras {
     return eye;
   }
 
-  capture(name?: string, region?: Region): Promise<Frame & { camera: string }> {
+  capture(name?: string, region?: Region, light = false): Promise<Frame & { camera: string }> {
     const eye = this.resolveEye(name);
     const reqId = randomUUID();
     return new Promise((resolve, reject) => {
@@ -132,7 +132,7 @@ export class Cameras {
         reject,
         resolve: (f) => resolve({ ...f, camera: eye.name }),
       });
-      eye.socket.send(JSON.stringify({ type: "capture", reqId, region }));
+      eye.socket.send(JSON.stringify({ type: "capture", reqId, region, light }));
     });
   }
 
