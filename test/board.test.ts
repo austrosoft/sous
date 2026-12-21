@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Board } from "../src/board.ts";
-import { normalisePath, score, titleOf } from "../src/recipes.ts";
+import { normalisePath, readmeRows, score, titleOf } from "../src/recipes.ts";
 
 function sample() {
   const b = new Board();
@@ -99,4 +99,28 @@ test("say shows a note until a new recipe is loaded", () => {
   assert.throws(() => b.say("   "), /Nothing/);
   b.load({ title: "Soup", prep: [], cook: [{ text: "Heat stock" }] });
   assert.equal(b.snapshot.note, null);
+});
+
+test("picking a recipe shows in describe and clears when a recipe loads", () => {
+  const b = new Board();
+  b.pick("taco-bowl.md", "Taco bowl");
+  assert.equal(b.snapshot.picked?.path, "taco-bowl.md");
+  assert.match(b.describe(), /Picked to cook next.*Taco bowl — taco-bowl\.md/);
+  b.load({ title: "Taco bowl", recipePath: "taco-bowl.md", prep: [{ text: "Chop" }], cook: [] });
+  assert.equal(b.snapshot.picked, null);
+  assert.doesNotMatch(b.describe(), /Picked/);
+});
+
+test("README table rows give last made and verdict by file", () => {
+  const rows = readmeRows(
+    [
+      "| Dish | Last made | Verdict |",
+      "|---|---|---|",
+      "| [Taco bowl](taco-bowl.md) | 5 Dec 2026 | Very good, nothing to change |",
+      "| [Duck](duck.md) | 16 Nov 2026 | – |",
+    ].join("\n"),
+  );
+  assert.deepEqual(rows.get("taco-bowl.md"), { lastMade: "5 Dec 2026", verdict: "Very good, nothing to change" });
+  assert.deepEqual(rows.get("duck.md"), { lastMade: "16 Nov 2026", verdict: undefined });
+  assert.equal(rows.size, 2);
 });
