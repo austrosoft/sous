@@ -91,3 +91,12 @@ test("paths are normalised and cannot escape the repo", () => {
   assert.throws(() => normalisePath("wip//a.md"));
   assert.equal(titleOf("no heading", "wip/my-new_dish.md"), "my new dish");
 });
+
+test("say shows a note until a new recipe is loaded", () => {
+  const b = sample();
+  b.say("  Keep the heat high  ");
+  assert.equal(b.snapshot.note?.text, "Keep the heat high");
+  assert.throws(() => b.say("   "), /Nothing/);
+  b.load({ title: "Soup", prep: [], cook: [{ text: "Heat stock" }] });
+  assert.equal(b.snapshot.note, null);
+});
