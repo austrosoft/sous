@@ -173,7 +173,7 @@ function render() {
     $("current-detail").textContent = current.detail ?? "";
   } else if (steps.length) {
     $("current-section").textContent = "All done";
-    $("current-text").textContent = "Time to eat 🍽";
+    $("current-text").textContent = "Time to eat!";
     $("current-detail").textContent = "";
   } else if (state.picked) {
     $("current-section").textContent = "Picked";
@@ -181,7 +181,7 @@ function render() {
     $("current-detail").textContent = "Tell Claude: “I picked a recipe, let's cook.”";
   } else {
     $("current-section").textContent = "";
-    $("current-text").textContent = "No recipe yet. Ask Claude, or pick one from 📖 Recipes.";
+    $("current-text").textContent = "What are we cooking? Ask Claude, or pick something from Recipes.";
     const cams = state.cameras?.length ? `Eyes connected: ${state.cameras.join(", ")}` : "";
     $("current-detail").textContent = cams;
   }
@@ -211,6 +211,9 @@ function render() {
     }),
   );
 
+  renderSegments(steps, current);
+  document.body.classList.toggle("all-done", steps.length > 0 && !current);
+
   $("done-btn").disabled = !current;
   $("done-btn").dataset.step = current?.id ?? "";
   $("undo-btn").disabled = !steps.some((s) => s.done);
@@ -218,6 +221,23 @@ function render() {
   fitCurrent();
   if (!$("steps-sheet").hidden) renderStepsList();
   renderTimers();
+}
+
+// A thin segmented bar on the step card: one segment per step.
+function renderSegments(steps, current) {
+  const seg = $("seg");
+  if (!steps.length || steps.length > 24) {
+    seg.replaceChildren();
+    return;
+  }
+  seg.replaceChildren(
+    ...steps.map((s) => {
+      const i = document.createElement("i");
+      if (s.done) i.className = "done";
+      else if (s === current) i.className = "now";
+      return i;
+    }),
+  );
 }
 
 // Long steps shrink until they fit the card, so nothing needs scrolling.
@@ -259,7 +279,7 @@ function renderStepsList() {
     for (const s of group) {
       const row = document.createElement("button");
       row.type = "button";
-      row.className = `step-row${s.done ? " done" : ""}${s === current ? " current" : ""}`;
+      row.className = `step-row${s.done ? " done" : ""}${s === current ? " now" : ""}`;
       const box = document.createElement("span");
       box.className = "box";
       box.textContent = s.done ? "✓" : "";
@@ -337,6 +357,7 @@ function renderTimers() {
   for (const [id, el] of existing) if (!keep.has(id)) el.remove();
   updateAlarm();
   chefWatchAlarms();
+  document.body.classList.toggle("alarming", ringingTimers().length > 0);
 }
 
 function onTimerTap(id) {
@@ -400,7 +421,7 @@ $("sound-hint").hidden = false;
 
 
 // ---------------------------------------------------------------------------
-// The sous chef: an animated character that reacts to what happens on the
+// Sue, the sous chef: an animated character that reacts to what happens on the
 // board and "writes" new steps in, so the board feels like someone is with you.
 
 const MOODS = ["idle", "happy", "writing", "alarm"];
@@ -477,8 +498,8 @@ function chefReact(prev, next) {
 
   if (!prev) {
     if (next.note && Date.now() - next.note.at < 120_000) say(next.note.text);
-    else if (!steps.length) say("Hi! Ask Claude for a recipe and I'll write it up here.");
-    else if (current) say(`Welcome back. We're on: ${current.text}`);
+    else if (!steps.length) say("Hi, I'm Sue! Ask Claude for a recipe and I'll write it up here.", { mood: "happy" });
+    else if (current) say(`Hey, it's Sue. We're on: ${current.text}`);
     else say("All done. Enjoy your meal!", { mood: "happy" });
     for (const t of ringingTimers()) ringingSeen.add(t.id);
     return;
