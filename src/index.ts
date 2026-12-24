@@ -8,6 +8,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { Alarms } from "./alarms.js";
 import { Board } from "./board.js";
 import { Cameras } from "./cameras.js";
+import { KITCHEN_TZ } from "./clock.js";
 import { createMcpServer, fillMissingItems } from "./mcp.js";
 import { createNotifier } from "./notify.js";
 import { RecipeStore } from "./recipes.js";
@@ -178,6 +179,7 @@ function stateMessage(): string {
     cameras: cameras.list().map((c) => c.name),
     watches: watches.forBoards(),
     serverNow: Date.now(),
+    timeZone: KITCHEN_TZ,
   });
 }
 

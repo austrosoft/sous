@@ -33,6 +33,7 @@ See [`.env.example`](.env.example).
 | `PORT` | no | Defaults to 3000 |
 | `PUBLIC_URL` | no | Board URL shown to Claude. On Railway it comes from `RAILWAY_PUBLIC_DOMAIN` |
 | `DATA_DIR` | no | Keeps the board (`board.json`) and timers and alerts (`sous.db`, SQLite) across restarts |
+| `KITCHEN_TZ` | no | Time zone for every clock time Sous writes, default `Europe/Zurich` |
 | `NOTIFY_URL` | no | Phone push when a timer ends: an [ntfy](https://ntfy.sh) topic URL, or any webhook that takes a text body. Use a long random topic, since anyone who knows a public topic can read it |
 | `NOTIFY_TOKEN` | no | Sent as `Authorization: Bearer …`, for a protected ntfy topic |
 | `ANTHROPIC_API_KEY` | for watching | Lets the server judge photos during a camera watch. Each check is one billed Claude request with up to three photos, which are sent to Anthropic |
@@ -64,12 +65,12 @@ The token in the path is the authentication, so treat this URL like a password. 
 
 | Tool | What it does |
 |---|---|
-| `get_board` | Shows the recipe, the steps (with ids and done state), the current step, running timers, and alerts that fired with whether they were acknowledged |
+| `get_board` | Shows the current time, the recipe, the steps (with ids and done state), the current step, running timers with when they ring, and alerts that fired with whether they were acknowledged |
 | `show_recipe` | Replaces the board with a title plus `prep` (mise en place) and `cook` steps |
 | `complete_step` / `reopen_step` | Ticks a step or un-ticks one (`current`, `last`, an id, or a position) |
 | `add_steps` / `edit_step` / `remove_step` | Changes the plan mid-cook |
 | `clear_board` | Empties the board |
-| `set_timer` / `adjust_timer` / `cancel_timer` | Manages timers. `adjust_timer` also extends camera watches; without an amount it runs the same length again |
+| `set_timer` / `adjust_timer` / `cancel_timer` | Manages timers. `set_timer` takes a duration or a clock time (`at: "19:45"`), and replies say when each one rings. `cancel_timer` without a name stops the ringing or only timer. `adjust_timer` also extends camera watches; without an amount it runs the same length again |
 | `acknowledge_alert` | Dismisses whatever is ringing (timer or watch) on every board and cancels the repeat push. With nothing ringing, closes panels left open |
 | `list_cameras` | Lists the connected eyes |
 | `look` | Takes one full-resolution photo with an eye and returns it to Claude; `region` zooms into part of the frame at native resolution, `light` turns on the torch or flash for that one shot |
@@ -81,6 +82,8 @@ The token in the path is the authentication, so treat this URL like a password. 
 | `save_recipe` | Commits a recipe, to `wip/` by default |
 | `promote_recipe` | Moves a draft out of `wip/` |
 | `delete_recipe` | Deletes a file (it stays in git history) |
+
+While something is ringing, every tool reply also ends with a line saying what (for a camera watch, with what it saw), so Claude finds out the next time it does anything.
 
 A typical session: "Let's make the Hungarian duck." Claude calls `get_recipe` and then `show_recipe`, and the board fills. "Done with the shallots." Claude calls `complete_step`. "Check Stove, how's the sear?" Claude calls `look`, says it needs another minute, and calls `set_timer`.
 
@@ -108,7 +111,7 @@ npm test          # unit and integration tests
 npm run typecheck
 ```
 
-`src/board.ts` is the board state, `src/store.ts` saves timers and alerts, `src/alarms.ts` raises alerts and sends pushes through `src/notify.ts`, `src/cameras.ts` is the eye registry and on-demand capture, `src/watches.ts` runs camera watches with `src/vision.ts` judging each photo, `src/recipes.ts` is the GitHub-backed recipe store, `src/mcp.ts` holds the MCP tools, and `src/index.ts` is the HTTP, WebSocket and auth layer. The UI is plain HTML, CSS and JS in `public/` with no build step.
+`src/board.ts` is the board state, `src/clock.ts` handles kitchen clock times, `src/store.ts` saves timers and alerts, `src/alarms.ts` raises alerts and sends pushes through `src/notify.ts`, `src/cameras.ts` is the eye registry and on-demand capture, `src/watches.ts` runs camera watches with `src/vision.ts` judging each photo, `src/recipes.ts` is the GitHub-backed recipe store, `src/mcp.ts` holds the MCP tools, and `src/index.ts` is the HTTP, WebSocket and auth layer. The UI is plain HTML, CSS and JS in `public/` with no build step.
 
 ## License
 
