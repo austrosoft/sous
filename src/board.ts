@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { Store } from "./store.js";
 
 export type Section = "prep" | "cook";
 
@@ -43,6 +44,29 @@ export interface Timer {
   endsAt: number;
   /** Set once someone dismisses the alarm. */
   dismissed?: boolean;
+  /** The alert raised when this timer ended. */
+  alertId?: string;
+}
+
+export type AckBy = "board" | "claude" | "timer changed";
+
+/** Raised when a timer ends. Rings and pushes until someone acknowledges it. */
+export interface Alert {
+  id: string;
+  timerId: string;
+  label: string;
+  /** When the timer ended. */
+  endedAt: number;
+  /** When the server noticed; later than endedAt if it was down. */
+  firedAt: number;
+  /** Phone pushes tried so far (0 to 2). */
+  pushes: number;
+  /** When the latest push was tried. */
+  pushedAt?: number;
+  /** Whether any push got through. */
+  pushOk?: boolean;
+  ackAt?: number;
+  ackBy?: AckBy;
 }
 
 export interface BoardState {
@@ -66,6 +90,11 @@ export interface StepInput {
   detail?: string;
 }
 
+const ALERT_KEEP_MS = 7 * 24 * 3600_000;
+const ALERT_SHOW_MS = 12 * 3600_000;
+/** A screen's clock can run slightly ahead, so accept "Got it" this much early. */
+const EARLY_ACK_MS = 3000;
+
 const SECTION_ORDER: Section[] = ["prep", "cook"];
 
 function emptyState(): BoardState {
@@ -78,9 +107,14 @@ function emptyState(): BoardState {
  */
 export class Board extends EventEmitter {
   private state: BoardState;
+  private alerts: Alert[] = [];
   private nextId = 1;
+  private nextAlertId = 1;
 
-  constructor(private readonly persistPath?: string) {
+  constructor(
+    private readonly persistPath?: string,
+    private readonly store: Store = new Store(),
+  ) {
     super();
     this.state = emptyState();
     if (persistPath) {
@@ -92,6 +126,13 @@ export class Board extends EventEmitter {
     }
     this.state.ingredients ??= [];
     this.state.tools ??= [];
+    const saved = this.store.load();
+    this.alerts = saved.alerts;
+    // Boards saved before the database existed kept their timers in the JSON file.
+    const old = (this.state.timers ?? []).filter((t) => !saved.timers.some((s) => s.id === t.id));
+    this.state.timers = [...saved.timers, ...old];
+    if (old.length) this.save();
+    this.nextAlertId = Math.max(0, ...this.alerts.map((a) => Number(a.id.slice(1)) || 0)) + 1;
     const ids = [...this.state.steps, ...this.state.ingredients, ...this.state.tools, ...this.state.timers]
       .map((x) => Number(x.id.slice(1)))
       .filter(Number.isFinite);
@@ -120,15 +161,26 @@ export class Board extends EventEmitter {
     // Drop timers that ended and were dismissed more than a minute ago.
     const now = Date.now();
     this.state.timers = this.state.timers.filter((t) => !(t.dismissed && t.endsAt < now - 60_000));
+    this.alerts = this.alerts.filter((a) => !a.ackAt || a.firedAt > now - ALERT_KEEP_MS);
+    this.save();
+    this.emit("change", this.snapshot);
+  }
+
+  private save(): void {
+    try {
+      this.store.save(this.state.timers, this.alerts);
+    } catch (err) {
+      console.error("Could not save timers:", err);
+    }
     if (this.persistPath) {
       try {
         mkdirSync(dirname(this.persistPath), { recursive: true });
-        writeFileSync(this.persistPath, JSON.stringify(this.state));
+        // Timers live in the database.
+        writeFileSync(this.persistPath, JSON.stringify({ ...this.state, timers: [] }));
       } catch (err) {
         console.error("Could not save board:", err);
       }
     }
-    this.emit("change", this.snapshot);
   }
 
   private findStep(ref: string): Step {
@@ -294,6 +346,8 @@ export class Board extends EventEmitter {
   /** Add (or with a negative value, remove) time from a timer. */
   adjustTimer(ref: string, deltaSec: number): Timer {
     const timer = this.findTimer(ref);
+    this.settleAlert(timer, "timer changed");
+    timer.alertId = undefined;
     const base = Math.max(timer.endsAt, Date.now());
     timer.endsAt = base + deltaSec * 1000;
     timer.durationSec += deltaSec;
@@ -302,15 +356,90 @@ export class Board extends EventEmitter {
     return { ...timer };
   }
 
+  /** Stop a timer that is ringing. One that is still running is left alone. */
   dismissTimer(ref: string): Timer {
     const timer = this.findTimer(ref);
+    const now = Date.now();
+    if (timer.endsAt > now + EARLY_ACK_MS) return { ...timer };
+    if (!timer.alertId) this.raise(timer, now);
+    this.settleAlert(timer, "board");
     timer.dismissed = true;
     this.commit();
     return { ...timer };
   }
 
+  // ---- Alerts ------------------------------------------------------------
+
+  private raise(timer: Timer, now: number): Alert {
+    const alert: Alert = {
+      id: `a${this.nextAlertId++}`,
+      timerId: timer.id,
+      label: timer.label,
+      endedAt: timer.endsAt,
+      firedAt: now,
+      pushes: 0,
+    };
+    timer.alertId = alert.id;
+    this.alerts.push(alert);
+    return alert;
+  }
+
+  private settleAlert(timer: Timer, by: AckBy): void {
+    const alert = this.alerts.find((a) => a.id === timer.alertId);
+    if (alert && !alert.ackAt) {
+      alert.ackAt = Date.now();
+      alert.ackBy = by;
+    }
+  }
+
+  /** Raise an alert for every timer that has ended since the last call. */
+  fireDueTimers(now = Date.now()): Alert[] {
+    const due = this.state.timers.filter((t) => t.endsAt <= now && !t.dismissed && !t.alertId);
+    if (!due.length) return [];
+    const raised = due.map((t) => this.raise(t, now));
+    this.commit();
+    return raised.map((a) => ({ ...a }));
+  }
+
+  unacknowledged(): Alert[] {
+    return this.alerts.filter((a) => !a.ackAt).map((a) => ({ ...a }));
+  }
+
+  recordPush(alertId: string, ok: boolean): void {
+    const alert = this.alerts.find((a) => a.id === alertId);
+    if (!alert) return;
+    alert.pushes++;
+    alert.pushedAt = Date.now();
+    alert.pushOk = alert.pushOk || ok;
+    this.save();
+  }
+
+  /** Acknowledge one alert (by alert id, timer id or label), or "all" of them. */
+  acknowledge(ref: string, by: AckBy): Alert[] {
+    const open = this.alerts.filter((a) => !a.ackAt);
+    const lower = ref.trim().toLowerCase();
+    const one =
+      open.find((a) => a.id === lower || a.timerId === lower) ??
+      open.find((a) => a.label.toLowerCase() === lower) ??
+      open.find((a) => a.label.toLowerCase().includes(lower));
+    const hits = lower === "all" ? open : one ? [one] : [];
+    if (!hits.length) {
+      if (lower === "all" || this.alerts.some((a) => a.id === lower || a.label.toLowerCase().includes(lower))) return [];
+      throw new Error(`No alert "${ref}". Use get_board to see alerts.`);
+    }
+    for (const a of hits) {
+      a.ackAt = Date.now();
+      a.ackBy = by;
+      const timer = this.state.timers.find((t) => t.alertId === a.id);
+      if (timer) timer.dismissed = true;
+    }
+    this.commit();
+    return hits.map((a) => ({ ...a }));
+  }
+
   cancelTimer(ref: string): Timer {
     const timer = this.findTimer(ref);
+    this.settleAlert(timer, "timer changed");
     this.state.timers = this.state.timers.filter((t) => t !== timer);
     this.commit();
     return timer;
@@ -360,8 +489,27 @@ export class Board extends EventEmitter {
         lines.push(`- ${t.id}: ${t.label}, ${status}`);
       }
     }
+    const alerts = this.alerts.filter((a) => !a.ackAt || a.firedAt > now - ALERT_SHOW_MS).slice(-10);
+    if (alerts.length) {
+      lines.push("", "Timer alerts (last 12 hours):");
+      for (const a of alerts) lines.push(`- ${a.id}: ${describeAlert(a, now)}`);
+    }
     return lines.join("\n");
   }
+}
+
+function describeAlert(a: Alert, now: number): string {
+  const parts = [`${a.label}, rang ${formatDuration((now - a.firedAt) / 1000)} ago`];
+  const late = a.firedAt - a.endedAt;
+  if (late > 10_000) parts.push(`${formatDuration(late / 1000)} late because the server was restarting`);
+  if (!a.ackAt) parts.push("NOT ACKNOWLEDGED, still ringing");
+  else if (a.ackBy === "timer changed") parts.push("stopped when the timer was changed or cancelled");
+  else {
+    const after = formatDuration((a.ackAt - a.firedAt) / 1000);
+    parts.push(`acknowledged ${a.ackBy === "claude" ? "through Claude" : "on the board"} after ${after}`);
+  }
+  if (a.pushes) parts.push(a.pushOk ? `phone push sent${a.pushes > 1 ? " twice" : ""}` : "PHONE PUSH FAILED");
+  return parts.join(", ");
 }
 
 export function formatDuration(sec: number): string {
