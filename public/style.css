@@ -262,6 +262,8 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
 }
 .current-detail { font-size: clamp(20px, 5.6vw, 38px); color: var(--accent-soft); line-height: 1.28; font-weight: 500; text-wrap: pretty; }
 .current-detail:empty { display: none; }
+.current.tight { gap: 4px; padding-top: 8px; padding-bottom: 10px; }
+.current.tight .current-detail { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 0 auto; }
 .current.empty { background: var(--glass); }
 .current.empty .current-text { font-size: clamp(26px, 6.5vw, 44px); color: var(--muted); font-weight: 650; }
 .current.picked { background: radial-gradient(120% 90% at 0% 0%, rgba(63, 217, 154, 0.16), rgba(63, 217, 154, 0) 60%), var(--glass); }
@@ -273,7 +275,7 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
 .current.enter > .current-detail { animation-delay: 0.1s; }
 .current.ticked { animation: flash-ok 1s var(--ease); }
 .tick {
-  position: absolute; right: 22px; top: 50%; width: min(34%, 180px); translate: 0 -50%;
+  position: absolute; right: 22px; top: 50%; width: min(34%, 180px); max-height: 90%; translate: 0 -50%;
   fill: none; stroke: var(--ok); stroke-width: 7; stroke-linecap: round; stroke-linejoin: round; opacity: 0; pointer-events: none;
   filter: drop-shadow(0 0 16px rgba(63, 217, 154, 0.6));
 }
@@ -293,7 +295,7 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
 
 .next { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; flex: 0 0 auto; counter-reset: next 1; }
 .next li {
-  position: relative; counter-increment: next;
+  position: relative; counter-increment: next; flex: 0 0 auto;
   background: var(--glass); border: 1px solid var(--hair); border-radius: var(--radius-s);
   padding: 11px 16px 11px 54px; min-height: 52px; display: flex; flex-direction: column; justify-content: center;
   animation: list-in 0.5s var(--ease) both;
@@ -303,6 +305,7 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
   width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center;
   font-family: var(--round); font-size: 15px; font-weight: 750; color: var(--muted); background: var(--glass-2);
 }
+.next li.no-room { visibility: hidden; }
 .next li:nth-child(1) { animation-delay: 0.05s; }
 .next li:nth-child(2) { opacity: 0.68; animation-delay: 0.1s; }
 .next li:nth-child(n + 3) { display: none; opacity: 0.48; animation-delay: 0.15s; }
@@ -381,6 +384,7 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
   display: grid; gap: 6px 20px; text-align: center; padding: 26px 24px 24px; border-radius: var(--radius);
   background: var(--ring-grad); color: #fff; box-shadow: 0 0 80px -10px rgba(255, 60, 80, 0.9); animation: pop-in 0.4s var(--spring);
 }
+.alarm-row { cursor: pointer; }
 .alarm-label { font-family: var(--round); font-size: clamp(34px, min(9vw, 12vh), 76px); font-weight: 750; line-height: 1.05; letter-spacing: -0.02em; overflow-wrap: anywhere; }
 .alarm-ago { font-size: clamp(18px, 3vh, 26px); font-weight: 600; opacity: 0.9; font-variant-numeric: tabular-nums; }
 .alarm-detail { font-size: clamp(19px, 3.4vh, 30px); font-weight: 600; line-height: 1.25; }
@@ -405,16 +409,29 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
   .next li:nth-child(2) { display: none; }
 }
 
+/* Several watches on a phone: one line each, and the step comes first. */
+@media (orientation: portrait) and (max-width: 500px) {
+  .watches:has(> :nth-child(2)) { gap: 6px; }
+  .watches:has(> :nth-child(2)) .watch { padding: 5px 12px; gap: 8px; }
+  .watches:has(> :nth-child(2)) .w-icon { font-size: 18px; }
+  .watches:has(> :nth-child(2)) .w-head { display: none; }
+  .watches:has(> :nth-child(2)) .w-note { font-size: 15px; -webkit-line-clamp: 1; }
+  .strip:has(.watch) ~ .main .next li:nth-child(n) { display: none; }
+}
+
+/* Landscape: height is scarce, so timers and watches share a row. */
+@media (orientation: landscape) {
+  .strip { flex: 0 0 auto; display: flex; gap: 8px 14px; }
+  .strip > * { flex: 1 1 0; min-width: 0; }
+  .watch { flex: 1; }
+}
+
 /* Phone landscape: very little height, so the step sits beside Sous and the
    next steps, and the toolbar shrinks to icons. */
 @media (orientation: landscape) and (max-height: 500px) {
   .screen { padding-top: calc(var(--safe-top) + 8px); padding-bottom: calc(var(--safe-bottom) + 6px); }
   .timers { margin-bottom: 6px; gap: 8px; }
-  /* Height is scarce: timers and watches share a row. */
-  .strip { flex: 0 0 auto; display: flex; gap: 8px; }
-  .strip > * { flex: 1 1 0; min-width: 0; }
   .watches { margin-bottom: 6px; gap: 6px; }
-  .watch { flex: 1; }
   .watch { padding: 5px 14px; }
   .watch .w-icon { font-size: 18px; }
   .watch .w-head { display: none; }
@@ -425,7 +442,7 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
   .timer { padding: 4px 14px 12px; }
   .timer .t-label { font-size: 13px; }
   .timer .t-left { font-size: clamp(28px, min(22cqi, 11vh), 64px); }
-  .main { display: grid; grid-template-columns: 3fr 2fr; grid-template-rows: auto 1fr auto; gap: 8px 12px; }
+  .main { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); grid-template-rows: auto 1fr auto; gap: 8px 12px; }
   .chef-bar { grid-column: 2; grid-row: 1; --chef: 48px; }
   .chef-bar .meta { display: none; }
   .bubble { font-size: 14px; padding: 6px 12px 7px; }
@@ -437,6 +454,7 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
   .next li::before { width: 24px; height: 24px; left: 11px; font-size: 13px; }
   .next .n-text { font-size: 17px; -webkit-line-clamp: 1; }
   .next .n-detail { font-size: 13px; }
+  .strip:has(.timer, .watch) ~ .main .n-detail { display: none; }
   .next li:nth-child(2) { display: flex; }
   .done-btn { grid-column: 2; grid-row: 3; font-size: 19px; padding: 10px; }
   .toolbar { margin-top: 6px; padding: 3px; width: min(100%, 480px); }
@@ -449,14 +467,14 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
 @media (orientation: landscape) and (min-height: 501px) {
   .screen { padding-left: calc(var(--safe-left) + 20px); padding-right: calc(var(--safe-right) + 20px); padding-top: calc(var(--safe-top) + 18px); }
   .timers { gap: 14px; margin-bottom: 14px; }
-  .main { display: grid; grid-template-columns: 3fr 2fr; grid-template-rows: auto 1fr auto; gap: 14px 18px; }
+  .main { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); grid-template-rows: auto 1fr auto; gap: 14px 18px; }
   .chef-bar { grid-column: 1 / -1; --chef: clamp(80px, 13vh, 136px); grid-template-columns: var(--chef) 1fr auto; grid-template-areas: "chef bubble meta"; column-gap: 14px; }
   .chef-bar .meta { flex-direction: column; align-items: flex-end; align-self: end; font-size: 16px; gap: 8px; }
   .chef-bar .progress { font-size: 14px; }
   .current { grid-column: 1; grid-row: 2; padding: 28px 34px 32px; }
   .current-text { font-size: clamp(40px, min(6.4vw, 9vh), 96px); }
   .current-detail { font-size: clamp(22px, min(3.2vw, 4.4vh), 44px); }
-  .next { grid-column: 2; grid-row: 2 / 4; justify-content: flex-start; gap: 10px; }
+  .next { grid-column: 2; grid-row: 2 / 4; justify-content: flex-start; gap: 10px; min-height: 0; overflow: hidden; }
   .next::before { content: "Up next"; font-size: 13px; font-weight: 750; letter-spacing: 0.12em; text-transform: uppercase; color: var(--dim); margin: 4px 4px 0; }
   .next:empty::before { content: none; }
   .next li { padding: 16px 20px 16px 62px; }

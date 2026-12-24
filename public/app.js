@@ -152,6 +152,11 @@ function handle(msg) {
       }
       break;
     }
+    case "closePanels":
+      if (eye) break;
+      closeSheets();
+      if (!$("recipes").hidden) closeRecipes();
+      break;
     case "capture":
       captureFrame(msg.reqId, msg.region, msg.light === true, msg.small === true);
       break;
@@ -258,6 +263,7 @@ function render() {
   if (!$("steps-sheet").hidden) renderStepsList();
   if (!$("watch-sheet").hidden) renderWatchSheet();
   renderTimers();
+  fitNext();
 }
 
 // A thin segmented bar on the step card: one segment per step.
@@ -282,21 +288,39 @@ function fitCurrent() {
   const card = $("current");
   const text = $("current-text");
   const detail = $("current-detail");
+  card.classList.remove("tight");
+  if (shrinkToFit(card, text, detail, 0.55)) return;
+  // Really short of room: cut the detail to one line rather than shrink the step further.
+  card.classList.add("tight");
+  shrinkToFit(card, text, detail, 0.4);
+}
+
+function shrinkToFit(card, text, detail, min) {
   text.style.fontSize = "";
   detail.style.fontSize = "";
-  let scale = 1;
   const base = parseFloat(getComputedStyle(text).fontSize);
   const baseDetail = parseFloat(getComputedStyle(detail).fontSize);
-  while (card.scrollHeight > card.clientHeight + 1 && scale > 0.4) {
-    scale -= 0.05;
+  const fits = () => card.scrollHeight <= card.clientHeight + 1;
+  for (let scale = 0.95; !fits() && scale >= min; scale -= 0.05) {
     text.style.fontSize = `${base * scale}px`;
     detail.style.fontSize = `${Math.max(16, baseDetail * scale)}px`;
   }
+  return fits();
+}
+
+/** Upcoming steps show whole or not at all. */
+function fitNext() {
+  const list = $("next");
+  const items = [...list.children];
+  // offsetTop ignores the entrance animation; both share the same offset parent.
+  const bottom = list.offsetTop + list.offsetHeight + 1;
+  for (const li of items) li.classList.toggle("no-room", li.offsetTop + li.offsetHeight > bottom);
 }
 
 window.addEventListener("resize", fitCurrent);
 // Timers appearing or the chef's bubble growing also change the card's room.
 new ResizeObserver(() => fitCurrent()).observe($("current"));
+new ResizeObserver(() => fitNext()).observe($("next"));
 
 let stepsTab = "steps"; // "steps" | "ingredients" | "tools"
 
@@ -545,7 +569,6 @@ const seenNotes = new Map();
 
 function watchTiming(w) {
   const now = serverNow();
-  if (w.status === "stopped") return "stopped";
   if (w.status !== "active") return w.status === "done" ? "done" : "time's up";
   if (now < w.startsAt) return `starts in ${fmt((w.startsAt - now) / 1000)}`;
   return now >= w.nextAt ? "looking…" : `next look ${fmt((w.nextAt - now) / 1000)}`;
@@ -591,11 +614,13 @@ function renderWatches() {
 
 let openWatch = null;
 
+const noStop = (s) => s.replace(/[.\s]+$/, "");
+
 function renderWatchSheet() {
   const w = state?.watches?.find((x) => x.id === openWatch);
   if (!w) return closeSheets();
   $("watch-title").textContent = `${w.camera}: ${w.brief}`;
-  $("watch-goal").textContent = `Done when: ${w.doneWhen}. Warn when: ${w.warnWhen}.`;
+  $("watch-goal").textContent = `Done when: ${noStop(w.doneWhen)}. Warn when: ${noStop(w.warnWhen)}.`;
   $("watch-stop").hidden = w.status !== "active";
   $("watch-notes").replaceChildren(
     ...[...w.notes].reverse().map((n) => {
@@ -627,7 +652,12 @@ function renderAlarm() {
       row.dataset.key = x.key;
       row.innerHTML =
         '<div class="alarm-label"></div><div class="alarm-detail"></div><div class="alarm-ago"></div><button type="button" class="btn alarm-got">Got it</button>';
-      row.querySelector("button").addEventListener("click", () => gotIt(row.dataset.key));
+      // The whole card is the button. Ignore the first moment, so a tap meant
+      // for whatever was underneath doesn't silence an alarm nobody has seen.
+      const shownAt = performance.now();
+      row.addEventListener("click", () => {
+        if (performance.now() - shownAt > 600) gotIt(row.dataset.key);
+      });
       list.append(row);
     }
     row.querySelector(".alarm-label").textContent = x.title;
