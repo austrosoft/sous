@@ -5,7 +5,9 @@ import { tempText, type TempUnit } from "./temps.js";
 /** What happened while cooking, for writing up the recipe afterwards. Never photos. */
 export type CookEvent =
   | { kind: "recipe"; title: string; path?: string }
-  | { kind: "step"; text: string; done: boolean }
+  | { kind: "dish"; title: string; serveAt?: number; added: boolean }
+  | { kind: "shift"; minutes: number; dish?: string }
+  | { kind: "step"; text: string; done: boolean; dish?: string }
   | { kind: "timerSet"; label: string; sec: number }
   | { kind: "timerChanged"; label: string; bySec: number; endsAt: number }
   | { kind: "timerEarly"; label: string; leftSec: number }
@@ -37,7 +39,11 @@ function line(e: LoggedEvent, acks: Map<string, Extract<CookEvent, { kind: "ackn
     case "recipe":
       return `Recipe on the board: ${e.title}${e.path ? ` (${e.path})` : ""}`;
     case "step":
-      return `Step ${e.done ? "done" : "reopened"}: ${e.text}`;
+      return `Step ${e.done ? "done" : "reopened"}: ${e.dish ? `[${e.dish}] ` : ""}${e.text}`;
+    case "dish":
+      return `Dish ${e.added ? "added" : "removed"}: ${e.title}${e.serveAt ? `, serving at ${clockTime(e.serveAt)}` : ""}`;
+    case "shift":
+      return `Plan moved by ${e.minutes} min${e.dish ? ` for ${e.dish}` : ""}`;
     case "timerSet":
       return `Timer "${e.label}" ${formatDuration(e.sec)}`;
     case "timerChanged":

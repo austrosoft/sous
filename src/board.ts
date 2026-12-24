@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import { clockTime, ringsAt } from "./clock.js";
 import { COOK_GAP_MS, type CookEvent, describeLog } from "./cooklog.js";
 import { formatDuration } from "./duration.js";
+import { backFrom, byPlan, behindBy, dishText, planStatus } from "./plan.js";
 import { Store } from "./store.js";
 import { describeProbe, PROBE_KEEP_MS, type Probe, type Reading, tempCard, type TempCard, tempText, type TempUnit, toF } from "./temps.js";
 
@@ -17,6 +18,19 @@ export interface Step {
   detail?: string;
   done: boolean;
   doneAt?: number;
+  /** Id of the dish it belongs to, when the board holds several. */
+  dish?: string;
+  /** Planned start, epoch ms. */
+  startAt?: number;
+  durationSec?: number;
+}
+
+/** One of several things being cooked for the same dinner. */
+export interface Dish {
+  id: string;
+  title: string;
+  recipePath?: string;
+  serveAt?: number;
 }
 
 /** Something to have ready before cooking: an ingredient or a tool. */
@@ -30,6 +44,8 @@ export interface Item {
   group?: string;
   /** Ticked off as gathered. */
   have: boolean;
+  /** Id of the dish it is for, when the board holds several. */
+  dish?: string;
 }
 
 export interface ItemInput {
@@ -111,6 +127,8 @@ export interface Notice {
 export interface BoardState {
   title: string | null;
   recipePath: string | null;
+  /** Empty for a plain recipe put up with show_recipe. */
+  dishes?: Dish[];
   steps: Step[];
   /** What to gather before starting. Older saved boards may not have these. */
   ingredients?: Item[];
@@ -133,6 +151,8 @@ export interface BoardState {
 export interface StepInput {
   text: string;
   detail?: string;
+  startAt?: number;
+  durationSec?: number;
 }
 
 const ALERT_KEEP_MS = 7 * 24 * 3600_000;
@@ -144,7 +164,7 @@ const EARLY_ACK_MS = 3000;
 const SECTION_ORDER: Section[] = ["prep", "cook"];
 
 function emptyState(): BoardState {
-  return { title: null, recipePath: null, steps: [], ingredients: [], tools: [], timers: [], version: 0 };
+  return { title: null, recipePath: null, dishes: [], steps: [], ingredients: [], tools: [], timers: [], version: 0 };
 }
 
 /**
@@ -175,6 +195,7 @@ export class Board extends EventEmitter {
     }
     this.state.ingredients ??= [];
     this.state.tools ??= [];
+    this.state.dishes ??= [];
     const saved = this.store.load();
     this.alerts = saved.alerts;
     this.probes = saved.probes;
@@ -184,7 +205,7 @@ export class Board extends EventEmitter {
     this.state.timers = [...saved.timers, ...old];
     if (old.length) this.save();
     this.nextAlertId = Math.max(0, ...this.alerts.map((a) => Number(a.id.slice(1)) || 0)) + 1;
-    const ids = [...this.state.steps, ...this.state.ingredients, ...this.state.tools, ...this.state.timers, ...this.probes]
+    const ids = [...this.state.steps, ...this.state.ingredients, ...this.state.tools, ...this.state.timers, ...this.probes, ...this.state.dishes]
       .map((x) => Number(x.id.slice(1)))
       .filter(Number.isFinite);
     this.nextId = ids.length ? Math.max(...ids) + 1 : 1;
@@ -199,16 +220,21 @@ export class Board extends EventEmitter {
     });
   }
 
-  /** Steps in display order: all prep, then all cook. */
+  private get dishes(): Dish[] {
+    return this.state.dishes ?? [];
+  }
+
+  /** Steps in display order: all prep, then all cook. With several dishes, by planned start. */
   orderedSteps(): Step[] {
-    return SECTION_ORDER.flatMap((s) => this.state.steps.filter((x) => x.section === s));
+    const steps = SECTION_ORDER.flatMap((s) => this.state.steps.filter((x) => x.section === s));
+    return this.dishes.length > 1 ? byPlan(steps) : steps;
   }
 
   currentStep(): Step | undefined {
     return this.orderedSteps().find((s) => !s.done);
   }
 
-  private id(prefix: "s" | "t" | "i" | "p"): string {
+  private id(prefix: "s" | "t" | "i" | "p" | "d"): string {
     return `${prefix}${this.nextId++}`;
   }
 
@@ -278,6 +304,7 @@ export class Board extends EventEmitter {
     this.state.recipePath = input.recipePath ?? null;
     this.state.note = null;
     this.state.picked = null;
+    this.state.dishes = [];
     this.state.steps = [
       ...input.prep.map((s) => this.makeStep("prep", s)),
       ...input.cook.map((s) => this.makeStep("cook", s)),
@@ -286,6 +313,104 @@ export class Board extends EventEmitter {
     this.state.tools = (input.tools ?? []).map((i) => this.makeItem(i));
     this.log({ kind: "recipe", title: input.title, path: input.recipePath ?? undefined });
     this.commit();
+  }
+
+  // ---- Several dishes ------------------------------------------------------
+
+  /** Add a dish next to whatever is on the board already. */
+  addDish(input: {
+    title: string;
+    serveAt?: number;
+    recipePath?: string;
+    prep: StepInput[];
+    cook: StepInput[];
+    ingredients?: ItemInput[];
+    tools?: ItemInput[];
+  }): Dish {
+    const title = input.title.trim();
+    if (!title) throw new Error("The dish needs a title.");
+    if (this.dishes.some((d) => d.title.toLowerCase() === title.toLowerCase())) {
+      throw new Error(`"${title}" is already on the board. Use remove_dish first to replace it.`);
+    }
+    // A recipe put up with show_recipe becomes the first dish.
+    if (!this.dishes.length && this.state.steps.length) {
+      const first: Dish = {
+        id: this.id("d"),
+        title: this.state.title ?? "Other steps",
+        recipePath: this.state.recipePath ?? undefined,
+      };
+      for (const x of [...this.state.steps, ...(this.state.ingredients ?? []), ...(this.state.tools ?? [])]) x.dish = first.id;
+      this.state.dishes = [first];
+    }
+    const dish: Dish = { id: this.id("d"), title, recipePath: input.recipePath, serveAt: input.serveAt };
+    const own = <T extends Step | Item>(x: T): T => ({ ...x, dish: dish.id });
+    const planned = backFrom(input.serveAt, [...input.prep, ...input.cook]);
+    this.state.dishes = [...this.dishes, dish];
+    this.state.steps.push(...planned.map((s, i) => own(this.makeStep(i < input.prep.length ? "prep" : "cook", s))));
+    (this.state.ingredients ??= []).push(...(input.ingredients ?? []).map((i) => own(this.makeItem(i))));
+    (this.state.tools ??= []).push(...(input.tools ?? []).map((i) => own(this.makeItem(i))));
+    if (this.state.picked?.path === input.recipePath) this.state.picked = null;
+    this.nameBoard();
+    this.log({ kind: "dish", title, serveAt: input.serveAt, added: true });
+    this.commit();
+    return { ...dish };
+  }
+
+  /** Take one dish off, with its steps, ingredients and tools. Timers stay. */
+  removeDish(ref: string): Dish {
+    const dish = this.findDish(ref);
+    const others = <T extends { dish?: string }>(list: T[] = []) => list.filter((x) => x.dish !== dish.id);
+    this.state.dishes = this.dishes.filter((d) => d !== dish);
+    this.state.steps = others(this.state.steps);
+    this.state.ingredients = others(this.state.ingredients);
+    this.state.tools = others(this.state.tools);
+    this.nameBoard();
+    this.log({ kind: "dish", title: dish.title, added: false });
+    this.commit();
+    return dish;
+  }
+
+  private nameBoard(): void {
+    this.state.title = this.dishes.map((d) => d.title).join(" + ") || null;
+    this.state.recipePath = this.dishes.length === 1 ? (this.dishes[0].recipePath ?? null) : null;
+  }
+
+  private findDish(ref: string): Dish {
+    const lower = ref.trim().toLowerCase();
+    const dish =
+      this.dishes.find((d) => d.id === lower || d.title.toLowerCase() === lower) ??
+      this.dishes.find((d) => lower && d.title.toLowerCase().includes(lower));
+    if (!dish) {
+      const known = this.dishes.map((d) => d.title).join(", ");
+      throw new Error(`No dish "${ref}".${known ? ` On the board: ${known}.` : " The board has no separate dishes."}`);
+    }
+    return dish;
+  }
+
+  /** Whether any step has a planned start. */
+  hasPlan(): boolean {
+    return this.state.steps.some((s) => s.startAt !== undefined);
+  }
+
+  /** How late the cook is running, in ms. */
+  behind(now = Date.now()): number {
+    return behindBy(this.state.steps, now);
+  }
+
+  /** Move everything still to do, and the serving times, by some minutes. Never touches timers. */
+  shiftPlan(minutes: number, dishRef?: string, now = Date.now()): { steps: number; dish?: Dish } {
+    const dish = dishRef === undefined ? undefined : this.findDish(dishRef);
+    const ms = Math.round(minutes * 60_000);
+    const steps = this.state.steps.filter((s) => !s.done && s.startAt !== undefined && (!dish || s.dish === dish.id));
+    const serving = this.dishes.filter(
+      (d) => d.serveAt !== undefined && (!dish || d === dish) && (d.serveAt > now || steps.some((s) => s.dish === d.id)),
+    );
+    if (!steps.length && !serving.length) throw new Error("Nothing left to do has a planned time.");
+    for (const s of steps) s.startAt! += ms;
+    for (const d of serving) d.serveAt! += ms;
+    this.log({ kind: "shift", minutes, dish: dish?.title });
+    this.commit();
+    return { steps: steps.length, dish: dish && { ...dish } };
   }
 
   /** Replace the ingredient and/or tool lists without touching step progress. */
@@ -361,12 +486,12 @@ export class Board extends EventEmitter {
   }
 
   private makeStep(section: Section, s: StepInput): Step {
-    return { id: this.id("s"), section, text: s.text.trim(), detail: s.detail?.trim() || undefined, done: false };
+    return { id: this.id("s"), section, text: s.text.trim(), detail: s.detail?.trim() || undefined, done: false, startAt: s.startAt, durationSec: s.durationSec };
   }
 
   setDone(ref: string, done: boolean): Step {
     const step = this.findStep(ref);
-    if (step.done !== done) this.log({ kind: "step", text: step.text, done });
+    if (step.done !== done) this.log({ kind: "step", text: step.text, done, dish: this.dishes.find((d) => d.id === step.dish)?.title });
     step.done = done;
     step.doneAt = done ? Date.now() : undefined;
     this.commit();
@@ -380,8 +505,17 @@ export class Board extends EventEmitter {
     return this.setDone(last.id, false);
   }
 
-  addSteps(section: Section, steps: StepInput[], afterRef?: string): Step[] {
-    const created = steps.map((s) => this.makeStep(section, s));
+  addSteps(section: Section, steps: StepInput[], afterRef?: string, dishRef?: string): Step[] {
+    const before = afterRef ? this.findStep(afterRef) : undefined;
+    const dish = dishRef ? this.findDish(dishRef).id : (before?.dish ?? (this.dishes.length === 1 ? this.dishes[0].id : undefined));
+    // Timed steps sort by time, so one that follows a timed step starts when that one ends.
+    let at = before?.startAt === undefined ? undefined : before.startAt + (before.durationSec ?? 0) * 1000;
+    const created = steps.map((s) => {
+      const step = { ...this.makeStep(section, s), dish };
+      step.startAt ??= at;
+      if (step.startAt !== undefined) at = step.startAt + (step.durationSec ?? 0) * 1000;
+      return step;
+    });
     let index = this.state.steps.length;
     if (afterRef) {
       const after = this.findStep(afterRef);
@@ -397,10 +531,12 @@ export class Board extends EventEmitter {
     return created.map((s) => ({ ...s }));
   }
 
-  editStep(ref: string, patch: { text?: string; detail?: string | null }): Step {
+  editStep(ref: string, patch: { text?: string; detail?: string | null; startAt?: number; durationSec?: number }): Step {
     const step = this.findStep(ref);
     if (patch.text !== undefined) step.text = patch.text.trim();
     if (patch.detail !== undefined) step.detail = patch.detail?.trim() || undefined;
+    if (patch.startAt !== undefined) step.startAt = patch.startAt;
+    if (patch.durationSec !== undefined) step.durationSec = patch.durationSec;
     this.commit();
     return { ...step };
   }
@@ -777,19 +913,31 @@ export class Board extends EventEmitter {
 
   /** Plain-text summary for Claude. */
   describe(now = Date.now()): string {
-    const lines: string[] = [`The time is ${clockTime(now)}.`];
+    const ordered = this.orderedSteps();
+    const lines: string[] = [this.hasPlan() ? planStatus(ordered, now) : `The time is ${clockTime(now)}.`];
     lines.push(this.state.title ? `Recipe: ${this.state.title}` : "No recipe on the board.");
     if (this.state.recipePath) lines.push(`File: ${this.state.recipePath}`);
     const current = this.currentStep();
-    for (const section of SECTION_ORDER) {
-      const steps = this.state.steps.filter((s) => s.section === section);
+    if (this.dishes.some((d) => d.serveAt !== undefined) || this.dishes.length > 1) {
+      lines.push("", "Dishes:", ...this.dishes.map((d) => `- ${dishText(d, this.state.steps)}`));
+    }
+    const several = this.dishes.length > 1;
+    const describeStep = (s: Step) => {
+      const mark = s.done ? "[x]" : s === current ? "[>]" : "[ ]";
+      const time = s.startAt === undefined ? "" : `${clockTime(s.startAt)} `;
+      const long = s.durationSec ? ` (${formatDuration(s.durationSec)})` : "";
+      const dish = several && s.dish ? `[${this.dishes.find((d) => d.id === s.dish)?.title}] ` : "";
+      return `${mark} ${s.id}: ${time}${dish}${s.text}${long}${s.detail ? ` — ${s.detail}` : ""}`;
+    };
+    const groups: [string, Step[]][] = several
+      ? [["All dishes, in order", ordered]]
+      : SECTION_ORDER.map((section) => [
+          section === "prep" ? "Mise en place" : "Cook",
+          this.state.steps.filter((s) => s.section === section),
+        ]);
+    for (const [name, steps] of groups) {
       if (!steps.length) continue;
-      const done = steps.filter((s) => s.done).length;
-      lines.push("", `${section === "prep" ? "Mise en place" : "Cook"} (${done}/${steps.length} done):`);
-      for (const s of steps) {
-        const mark = s.done ? "[x]" : s === current ? "[>]" : "[ ]";
-        lines.push(`${mark} ${s.id}: ${s.text}${s.detail ? ` — ${s.detail}` : ""}`);
-      }
+      lines.push("", `${name} (${steps.filter((s) => s.done).length}/${steps.length} done):`, ...steps.map(describeStep));
     }
     if (this.state.steps.length && !current) lines.push("", "All steps done.");
     for (const kind of ["ingredients", "tools"] as const) {

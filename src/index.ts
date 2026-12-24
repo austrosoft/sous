@@ -12,6 +12,7 @@ import { CameraGuard } from "./guard.js";
 import { KITCHEN_TZ } from "./clock.js";
 import { createMcpServer, fillMissingItems } from "./mcp.js";
 import { createNotifier } from "./notify.js";
+import { ON_TIME_MS } from "./plan.js";
 import { RecipeStore } from "./recipes.js";
 import { Store } from "./store.js";
 import { createChecker } from "./vision.js";
@@ -248,6 +249,7 @@ type Action =
   | { action: "cancelTimer"; timer: string }
   | { action: "nextTimer"; timer: string }
   | { action: "ackAlert"; alert: string }
+  | { action: "shiftPlan"; minutes: number }
   | { action: "dismissNotice"; notice: string }
   | { action: "logTemp"; temp: string; value: number }
   | { action: "clearTemp"; temp: string }
@@ -295,6 +297,12 @@ function applyAction(a: Action): void {
     case "ackAlert":
       board.acknowledge(String(a.alert), "board");
       break;
+    case "shiftPlan": {
+      const minutes = Number(a.minutes);
+      // Two screens can tap at once: the second finds the plan already moved.
+      if (minutes >= 1 && minutes <= 600 && board.behind() > ON_TIME_MS) board.shiftPlan(minutes);
+      break;
+    }
     case "dismissNotice":
       board.dismissNotices(String(a.notice));
       break;

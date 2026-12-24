@@ -1,11 +1,11 @@
 import { McpServer, type RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import type { Board } from "./board.js";
+import type { Board, StepInput } from "./board.js";
 import { followUpText, ringingText, type Timer, alertTitle } from "./board.js";
 import type { Cameras } from "./cameras.js";
 import type { CameraGuard } from "./guard.js";
-import { clockTime, nextClockTime, pastMoment, ringsAt } from "./clock.js";
+import { clockTime, nextClockTime, pastMoment, plannedTime, ringsAt } from "./clock.js";
 import { formatDuration } from "./duration.js";
 import type { RecipeStore } from "./recipes.js";
 import { extractItems } from "./extract.js";
@@ -15,6 +15,7 @@ const INSTRUCTIONS = `Sous gives you a shared kitchen board and camera "eyes" wh
 
 The board is a web page the user glances at with wet hands. It shows the current step large, the next two smaller, and timers pinned on top.
 - When a recipe is chosen, call show_recipe with short steps split into "prep" (mise en place) and "cook". Keep each step's text under about 60 characters and put the cue (time, heat, what to look for) in detail. Always include the full ingredient list (with amounts) and the tools needed (pans, trays, thermometer, etc.), so the user can gather everything before starting.
+- When several dishes are cooked for the same dinner, use add_dish for each one instead of show_recipe, which replaces the board. Give serve_at and minutes for every step and the starts are worked out back from the serving time, or give start_at yourself so that dishes don't need the cook, a burner or the oven at the same moment. get_board then begins with where things stand: use it for "am I falling behind?" and "what's next?". If it is behind and the user agrees, call shift_plan.
 - When the user says they finished something, call complete_step. Call get_board if you are unsure where they are; they may have ticked steps on the screen themselves.
 - Set timers with set_timer whenever a step has a duration, and tell the user out loud. Timers run on the server, so they keep going if this conversation drops. For a clock time ("ring at quarter to eight") pass at instead of a duration. Replies say when each timer rings and get_board starts with the current time, so you don't need to look the time up.
 - If something is ringing, every tool reply ends with "RINGING NOW, tell the user: ...". Tell the user straight away, before anything else. It stays until the alert is acknowledged.
@@ -33,6 +34,14 @@ const stepInput = z.object({
   text: z.string().min(1).describe("Short instruction, e.g. 'Dice 2 shallots finely'."),
   detail: z.string().optional().describe("Cue or quantity, e.g. 'hob 6, ~4 min, until soft and glossy'."),
 });
+
+const startAt = z.string().optional().describe('Planned kitchen clock time to start, 24-hour, e.g. "20:13".');
+const stepMinutes = z.number().positive().max(24 * 60).optional().describe("How long it takes.");
+const plannedStepInput = stepInput.extend({ start_at: startAt, minutes: stepMinutes });
+
+function planned({ start_at, minutes, ...s }: z.infer<typeof plannedStepInput>): StepInput {
+  return { ...s, startAt: start_at ? plannedTime(start_at) : undefined, durationSec: minutes && Math.round(minutes * 60) };
+}
 
 const itemInput = z.object({
   text: z.string().min(1).describe("Ingredient or tool, e.g. 'Ribeye' or 'Cast-iron pan'."),
@@ -146,7 +155,7 @@ export function createMcpServer({ board, cameras, guard, watches, recipes, publi
     "get_board",
     {
       title: "Get board",
-      description: "Show the current time and what is on the kitchen board: recipe, steps with ids and done state, current step, running timers with time left and when they ring, temperatures, camera watches, and alerts that fired with whether they were acknowledged.",
+      description: "Show the current time and what is on the kitchen board. With planned times it begins with how far behind the cook is, what is due now and what is next. Then: recipe or dishes, steps with ids and done state, current step, running timers with time left and when they ring, temperatures, camera watches, and alerts that fired with whether they were acknowledged.",
       annotations: readOnly,
     },
     async () => {
@@ -163,7 +172,7 @@ export function createMcpServer({ board, cameras, guard, watches, recipes, publi
     {
       title: "Show recipe on board",
       description:
-        "Put a recipe on the board: steps, ingredients and tools together, in one call. Split steps into prep (mise en place) and cook, in order. Always fill ingredients (every one, with its amount) and tools (pans, trays, thermometer, etc.): the board has separate Ingredients and Tools tabs for them, so never add them as 'gather' steps. Existing timers are kept.",
+        "Put a recipe on the board: steps, ingredients and tools together, in one call. Split steps into prep (mise en place) and cook, in order. Always fill ingredients (every one, with its amount) and tools (pans, trays, thermometer, etc.): the board has separate Ingredients and Tools tabs for them, so never add them as 'gather' steps. Replaces everything on the board except timers; to cook several dishes at once, use add_dish.",
       inputSchema: {
         title: z.string().min(1),
         recipe_path: z.string().optional().describe("Path in the recipes repo, if the recipe came from there."),
@@ -202,11 +211,77 @@ export function createMcpServer({ board, cameras, guard, watches, recipes, publi
   );
 
   server.registerTool(
+    "add_dish",
+    {
+      title: "Add a dish to the dinner",
+      description:
+        "Add a dish next to what is already on the board, without touching the other dishes. If an old recipe is still up from an earlier meal, call clear_board first. Same content as show_recipe, plus planned times: " +
+        "serve_at for the dish, start_at and minutes per step. With serve_at and minutes on every step but no start_at, the starts are worked out back from serving, one step after another. " +
+        "With several dishes the board shows the step that is planned next, whatever the dish, and a Plan tab with all of them on one time axis.",
+      inputSchema: {
+        title: z.string().min(1).max(60).describe('Short, it is shown as a tag on every step, e.g. "Monkfish".'),
+        serve_at: z.string().optional().describe('Kitchen clock time to serve it, 24-hour, e.g. "20:30".'),
+        recipe_path: z.string().optional().describe("Path in the recipes repo, if the recipe came from there."),
+        prep: z.array(plannedStepInput).default([]),
+        cook: z.array(plannedStepInput).default([]),
+        ingredients: z.array(itemInput).default([]).describe("Everything to gather, with amounts."),
+        tools: z.array(itemInput).default([]).describe("Pans, trays, thermometer, knives, etc."),
+      },
+    },
+    async ({ title, serve_at, recipe_path, prep, cook, ingredients, tools }) =>
+      attempt(() => {
+        if (!prep.length && !cook.length) throw new Error("The dish needs at least one step.");
+        const dish = board.addDish({
+          title,
+          serveAt: serve_at ? plannedTime(serve_at) : undefined,
+          recipePath: recipe_path,
+          prep: prep.map(planned),
+          cook: cook.map(planned),
+          ingredients,
+          tools,
+        });
+        const untimed = board.snapshot.steps.filter((s) => s.dish === dish.id && s.startAt === undefined).length;
+        const note = untimed ? ` ${untimed} of its steps have no planned time, so they come after the timed ones.` : "";
+        return text(`Added "${dish.title}" (${dish.id}).${note}\n\n${board.describe()}`);
+      }),
+  );
+
+  server.registerTool(
+    "remove_dish",
+    {
+      title: "Remove a dish",
+      description: "Take one dish off the board, with its steps, ingredients and tools. The other dishes and all timers stay.",
+      inputSchema: { dish: z.string().min(1).describe('Title or id, e.g. "Barszcz" or "d2".') },
+    },
+    async ({ dish }) => attempt(() => text(`Removed "${board.removeDish(dish).title}".`)),
+  );
+
+  server.registerTool(
+    "shift_plan",
+    {
+      title: "Shift the plan",
+      description:
+        "Move the planned times of all steps that aren't done yet, and the serving times, by some minutes: later, or earlier with a negative number. For one dish, or all of them. Timers that are running are never touched.",
+      inputSchema: {
+        minutes: z.number().min(-600).max(600),
+        dish: z.string().optional().describe("Title or id. Leave out for every dish."),
+      },
+    },
+    async ({ minutes, dish }) =>
+      attempt(() => {
+        if (!minutes) throw new Error("Give the number of minutes to shift by.");
+        const moved = board.shiftPlan(minutes, dish);
+        const what = moved.dish ? `"${moved.dish.title}"` : "the plan";
+        return text(`Moved ${what} by ${minutes} min (steps moved: ${moved.steps}).\n\n${board.describe()}`);
+      }),
+  );
+
+  server.registerTool(
     "set_ingredients",
     {
       title: "Set ingredients and tools",
       description:
-        "Fill or replace the Ingredients and/or Tools tabs on the board, without resetting step progress. Use this when the user asks to put ingredients or tools on the board. Omit a list to leave it as it is.",
+        "Fill or replace the Ingredients and/or Tools tabs on the board (for every dish at once), without resetting step progress. Use this when the user asks to put ingredients or tools on the board. Omit a list to leave it as it is.",
       inputSchema: {
         ingredients: z.array(itemInput).optional(),
         tools: z.array(itemInput).optional(),
@@ -255,13 +330,14 @@ export function createMcpServer({ board, cameras, guard, watches, recipes, publi
       description: "Add steps to the board, at the end of a section or right after a given step.",
       inputSchema: {
         section: z.enum(["prep", "cook"]),
-        steps: z.array(stepInput).min(1),
+        steps: z.array(plannedStepInput).min(1),
         after: z.string().optional().describe('Insert after this step id (or "current").'),
+        dish: z.string().optional().describe("Which dish they belong to, by title or id. Default: the dish of the step in after."),
       },
     },
-    async ({ section, steps, after }) =>
+    async ({ section, steps, after, dish }) =>
       attempt(() => {
-        const created = board.addSteps(section, steps, after);
+        const created = board.addSteps(section, steps.map(planned), after, dish);
         return text(`Added ${created.map((s) => `${s.id} "${s.text}"`).join(", ")}.`);
       }),
   );
@@ -270,16 +346,19 @@ export function createMcpServer({ board, cameras, guard, watches, recipes, publi
     "edit_step",
     {
       title: "Edit step",
-      description: "Change a step's text or detail, e.g. when the plan changes mid-cook.",
+      description: "Change a step's text, detail or planned time, e.g. when the plan changes mid-cook.",
       inputSchema: {
         step: z.string(),
         text: z.string().optional(),
         detail: z.string().nullable().optional().describe("New detail; null removes it."),
+        start_at: startAt,
+        minutes: stepMinutes,
       },
     },
-    async ({ step, text: t, detail }) =>
+    async ({ step, text: t, detail, start_at, minutes }) =>
       attempt(() => {
-        const s = board.editStep(step, { text: t, detail });
+        const { startAt: at, durationSec } = planned({ text: t ?? "", start_at, minutes });
+        const s = board.editStep(step, { text: t, detail, startAt: at, durationSec });
         return text(`Updated ${s.id}: ${s.text}${s.detail ? ` — ${s.detail}` : ""}`);
       }),
   );
