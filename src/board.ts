@@ -2,6 +2,8 @@ import { EventEmitter } from "node:events";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { clockTime, ringsAt } from "./clock.js";
+import { COOK_GAP_MS, type CookEvent, describeLog } from "./cooklog.js";
+import { formatDuration } from "./duration.js";
 import { Store } from "./store.js";
 import { describeProbe, PROBE_KEEP_MS, type Probe, type Reading, tempCard, type TempCard, tempText, type TempUnit, toF } from "./temps.js";
 
@@ -239,6 +241,20 @@ export class Board extends EventEmitter {
     }
   }
 
+  /** Add to the cook log. It must never get in the way of cooking. */
+  log(event: CookEvent, at = Date.now()): void {
+    try {
+      this.store.addEvent(event, at);
+    } catch (err) {
+      console.error("Could not write the cook log:", err);
+    }
+  }
+
+  /** A readable timeline: the current cook unless given a start. */
+  cookLog(since?: number, until = Date.now()): string {
+    return describeLog(this.store.events(since ?? this.store.lastRunStart(COOK_GAP_MS, until), until));
+  }
+
   private findStep(ref: string): Step {
     const step =
       ref === "current"
@@ -268,6 +284,7 @@ export class Board extends EventEmitter {
     ];
     this.state.ingredients = (input.ingredients ?? []).map((i) => this.makeItem(i));
     this.state.tools = (input.tools ?? []).map((i) => this.makeItem(i));
+    this.log({ kind: "recipe", title: input.title, path: input.recipePath ?? undefined });
     this.commit();
   }
 
@@ -349,6 +366,7 @@ export class Board extends EventEmitter {
 
   setDone(ref: string, done: boolean): Step {
     const step = this.findStep(ref);
+    if (step.done !== done) this.log({ kind: "step", text: step.text, done });
     step.done = done;
     step.doneAt = done ? Date.now() : undefined;
     this.commit();
@@ -415,6 +433,7 @@ export class Board extends EventEmitter {
       then: then.length ? then : undefined,
     };
     this.state.timers.push(timer);
+    this.log({ kind: "timerSet", label: timer.label, sec: timer.durationSec });
     return timer;
   }
 
@@ -434,6 +453,7 @@ export class Board extends EventEmitter {
     const timer = ref === undefined ? this.onlyChain() : this.findTimer(ref);
     const started = this.startFollowUp(timer);
     if (!started) throw new Error(`Nothing follows "${timer.label}". Use cancel_timer to stop it.`);
+    this.log({ kind: "timerEarly", label: timer.label, leftSec: (timer.endsAt - Date.now()) / 1000 });
     this.settleAlert(timer, by);
     this.state.timers = this.state.timers.filter((t) => t !== timer);
     this.commit();
@@ -479,6 +499,7 @@ export class Board extends EventEmitter {
     timer.endsAt = (ended ? now : timer.endsAt) + deltaSec * 1000;
     timer.durationSec = ended ? deltaSec : timer.durationSec + deltaSec;
     timer.dismissed = false;
+    this.log({ kind: "timerChanged", label: timer.label, bySec: deltaSec, endsAt: timer.endsAt });
     this.commit();
     return { ...timer };
   }
@@ -515,16 +536,24 @@ export class Board extends EventEmitter {
       pushes: 0,
     };
     timer.alertId = alert.id;
-    this.alerts.push(alert);
+    this.ring(alert);
     return alert;
   }
 
   private settleAlert(of: Timer | Probe, by: AckBy): void {
     const alert = this.alerts.find((a) => a.id === of.alertId);
-    if (alert && !alert.ackAt) {
-      alert.ackAt = Date.now();
-      alert.ackBy = by;
-    }
+    if (alert && !alert.ackAt) this.settle(alert, by);
+  }
+
+  private ring(alert: Alert): void {
+    this.alerts.push(alert);
+    this.log({ kind: "rang", alert: alert.id, title: alertTitle(alert) }, alert.firedAt);
+  }
+
+  private settle(alert: Alert, by: AckBy): void {
+    alert.ackAt = Date.now();
+    alert.ackBy = by;
+    this.log({ kind: "acknowledged", alert: alert.id, by, afterSec: (alert.ackAt - alert.firedAt) / 1000 });
   }
 
   // ---- Camera notices ------------------------------------------------------
@@ -601,6 +630,7 @@ export class Board extends EventEmitter {
       probe.targetF = toF(target, shown);
       probe.reached = false;
     }
+    this.log({ kind: "temp", label: probe.label, f: reading.f, unit: shown }, now);
     let rings = false;
     if (probe.targetF !== undefined && reading.f >= probe.targetF) {
       rings = !probe.reached;
@@ -618,7 +648,7 @@ export class Board extends EventEmitter {
         pushes: 0,
       };
       probe.alertId = alert.id;
-      this.alerts.push(alert);
+      this.ring(alert);
     }
     this.commit();
     if (rings) this.emit("alert");
@@ -660,7 +690,7 @@ export class Board extends EventEmitter {
       firedAt: now,
       pushes: 0,
     };
-    this.alerts.push(alert);
+    this.ring(alert);
     this.commit();
     this.emit("alert");
     return { ...alert };
@@ -673,10 +703,7 @@ export class Board extends EventEmitter {
 
   private settleWatch(watchId: string, by: AckBy): boolean {
     const open = this.alerts.filter((a) => a.watchId === watchId && !a.ackAt);
-    for (const a of open) {
-      a.ackAt = Date.now();
-      a.ackBy = by;
-    }
+    for (const a of open) this.settle(a, by);
     return open.length > 0;
   }
 
@@ -728,8 +755,7 @@ export class Board extends EventEmitter {
       throw new Error(`No alert "${ref}". Use get_board to see alerts.`);
     }
     const done = hits.map((a): Acknowledged => {
-      a.ackAt = Date.now();
-      a.ackBy = by;
+      this.settle(a, by);
       const timer = this.state.timers.find((t) => t.alertId === a.id);
       if (!timer) return { ...a };
       timer.dismissed = true;
@@ -742,6 +768,7 @@ export class Board extends EventEmitter {
   /** Stops a timer and drops whatever was to follow it. */
   cancelTimer(ref: string): Timer {
     const timer = this.findTimer(ref);
+    this.log({ kind: "timerCancelled", label: timer.label, leftSec: (timer.endsAt - Date.now()) / 1000 });
     this.settleAlert(timer, "timer changed");
     this.state.timers = this.state.timers.filter((t) => t !== timer);
     this.commit();
@@ -849,13 +876,4 @@ function describeAlert(a: Alert, now: number): string {
   }
   if (a.pushes) parts.push(a.pushOk ? `phone push sent${a.pushes > 1 ? " twice" : ""}` : "PHONE PUSH FAILED");
   return parts.join(", ");
-}
-
-export function formatDuration(sec: number): string {
-  const s = Math.max(0, Math.round(sec));
-  const m = Math.floor(s / 60);
-  const r = s % 60;
-  if (m >= 60) return `${Math.floor(m / 60)}h ${m % 60}m`;
-  if (!m) return `${r}s`;
-  return r ? `${m}m ${r}s` : `${m}m`;
 }
