@@ -177,9 +177,10 @@ export class Watches extends EventEmitter {
   }
 
   /** What the boards show: running watches, and finished ones until someone acknowledges them. */
-  forBoards(): Watch[] {
+  forBoards(): (Watch & { photoAt?: number })[] {
     const ringing = new Set(this.board.unacknowledged().map((a) => a.watchId));
-    return structuredClone(this.watches.filter((w) => w.status === "active" || ringing.has(w.id)));
+    const shown = this.watches.filter((w) => w.status === "active" || ringing.has(w.id));
+    return structuredClone(shown.map((w) => ({ ...w, photoAt: this.photos.get(w.id)?.latest?.capturedAt })));
   }
 
   private active(): Watch[] {

@@ -221,6 +221,7 @@
     <section id="watch-sheet" class="sheet" hidden>
       <header><h2 id="watch-title">Watch</h2><button class="btn close" data-close type="button">Close</button></header>
       <p id="watch-goal" class="hint"></p>
+      <div id="watch-photo" hidden></div>
       <ol id="watch-notes" class="watch-notes"></ol>
       <p id="watch-ends" class="hint"></p>
       <div id="watch-more"></div>
@@ -256,6 +257,9 @@
         <button id="alarm-sound" class="btn" type="button" data-sound>Sound is off. Turn it on</button>
       </div>
     </div>
+
+    <!-- Last photo of a watch, full screen. Tap to close. -->
+    <div id="photo-view" class="photo-view" role="dialog" aria-label="Last photo" hidden><img alt="Last photo from the camera"><span></span></div>
 
     <div id="toast" class="toast" hidden></div>
     <script src="/app.js" type="module"></script>
