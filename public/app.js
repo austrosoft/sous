@@ -81,7 +81,7 @@ function connect() {
     reconnectDelay = 500;
     loginMessage("");
     $("status").classList.add("on");
-    if (eye) ws.send(JSON.stringify({ type: "becomeEye", name: eye.name }));
+    if (eye) becomeEye(eye.name);
   };
   ws.onmessage = (ev) => {
     if (ws !== sock) return;
@@ -273,8 +273,41 @@ function render() {
   fitCurrent();
   if (!$("steps-sheet").hidden) renderStepsList();
   if (!$("watch-sheet").hidden) renderWatchSheet();
+  renderNotices();
   renderTimers();
   fitNext();
+}
+
+// ---- Camera notices: a quiet bar, gone when solved or tapped away ----
+
+let seenNotices = null;
+
+function renderNotices() {
+  const list = state?.notices ?? [];
+  const fresh = seenNotices && list.some((n) => !seenNotices.has(n.id));
+  seenNotices = new Set(list.map((n) => n.id));
+  $("notices").replaceChildren(
+    ...list.map((n) => {
+      const el = document.createElement("div");
+      el.className = "notice";
+      const text = document.createElement("span");
+      text.textContent = `${n.kind === "battery" ? "🪫" : "📷"} ${n.text}`;
+      const ok = document.createElement("button");
+      ok.type = "button";
+      ok.className = "btn";
+      ok.textContent = "OK";
+      ok.addEventListener("click", () => act("dismissNotice", { notice: n.id }));
+      el.append(text, ok);
+      return el;
+    }),
+  );
+  // One soft "bing bing", unless something louder is going on.
+  if (fresh && !eyeOnly() && !alarmSound) {
+    chime(true);
+    setTimeout(() => {
+      if (!alarmLoop) audioMode("ambient");
+    }, 1500);
+  }
 }
 
 // A thin segmented bar on the step card: one segment per step.
@@ -1462,7 +1495,7 @@ async function startEye(name, deviceId, withBoard = false) {
   keepAwake();
   saveEye();
   // If the socket isn't open yet, onopen registers the eye.
-  if (ws?.readyState === WebSocket.OPEN) send({ type: "becomeEye", name });
+  if (ws?.readyState === WebSocket.OPEN) becomeEye(name);
   await setupPhoto(track);
   showQuality();
 }
@@ -1522,6 +1555,31 @@ function showQuality() {
       ? `Video frame ${video.videoWidth}×${video.videoHeight}`
       : "Video frame";
   setQuality(`${eye.label || "Camera"} · ${what}`);
+}
+
+/** One per page load: lets the server replace a dead connection from this same page. */
+const DEVICE = crypto.randomUUID?.() ?? String(Math.random());
+
+function becomeEye(name) {
+  send({ type: "becomeEye", name, device: DEVICE });
+  reportBattery();
+}
+
+// Android's Chrome can read the battery; iPhones and iPads need a Shortcut (see the README).
+let battery;
+navigator.getBattery?.().then(
+  (b) => {
+    battery = b;
+    b.addEventListener("levelchange", reportBattery);
+    b.addEventListener("chargingchange", reportBattery);
+    reportBattery();
+  },
+  () => {},
+);
+
+function reportBattery() {
+  if (!battery || !eye || ws?.readyState !== WebSocket.OPEN) return;
+  send({ type: "battery", level: battery.level * 100, charging: battery.charging });
 }
 
 function setQuality(text) {

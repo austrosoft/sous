@@ -2,6 +2,10 @@ export interface Push {
   /** Sent as a header, so plain ASCII only. Put names people typed in the body. */
   title: string;
   body: string;
+  /** ntfy priority, 1 to 5. Default 5, the loudest. */
+  priority?: number;
+  /** ntfy tag, shown as an emoji. */
+  tag?: string;
 }
 
 export type Notifier = (push: Push) => Promise<boolean>;
@@ -20,15 +24,15 @@ const ATTEMPTS = 3;
 
 /** One plain-text POST per push, retried briefly. Never throws; resolves to whether it was sent. */
 export function createNotifier({ url, token, clickUrl, retryDelayMs = 2000 }: NotifyOptions): Notifier {
-  return async ({ title, body }) => {
+  return async ({ title, body, priority = 5, tag = "alarm_clock" }) => {
     for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
       try {
         const res = await fetch(url, {
           method: "POST",
           headers: {
             Title: title.replace(/[^\x20-\x7e]/g, ""),
-            Tags: "alarm_clock",
-            Priority: "5",
+            Tags: tag,
+            Priority: String(priority),
             ...(clickUrl ? { Click: clickUrl } : {}),
             ...(token ? { Authorization: `Bearer ${token}` } : {}),
           },
