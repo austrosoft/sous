@@ -1,9 +1,9 @@
-import { type Alert, type Board, watchAlertTitle } from "./board.js";
+import { type Alert, type Board, alertTitle } from "./board.js";
 import type { Notifier, Push } from "./notify.js";
 
 function message(a: Alert): Push {
-  const first = { done: "Sous: it's done", warn: "Sous: look at the stove", ended: "Sous: watch finished", lost: "Sous: camera problem" };
-  const what = a.watchId ? `${watchAlertTitle(a)}. ${a.detail?.replace(/\.$/, "")}.` : `Time's up: ${a.label}.`;
+  const first = { done: "Sous: it's done", warn: "Sous: look at the stove", ended: "Sous: watch finished", lost: "Sous: camera problem", temp: "Sous: target reached" };
+  const what = a.detail ? `${alertTitle(a)}. ${a.detail.replace(/\.$/, "")}.` : `Time's up: ${a.label}.`;
   return {
     title: a.pushes > 0 ? "Sous: still ringing" : (first[a.kind as keyof typeof first] ?? "Sous: timer done"),
     body: `${what} Tap "Got it" on the board or tell Claude.`,

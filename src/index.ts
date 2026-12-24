@@ -213,6 +213,8 @@ type Action =
   | { action: "cancelTimer"; timer: string }
   | { action: "nextTimer"; timer: string }
   | { action: "ackAlert"; alert: string }
+  | { action: "logTemp"; temp: string; value: number }
+  | { action: "clearTemp"; temp: string }
   | { action: "extendTimer"; timer: string; seconds?: number }
   | { action: "extendWatch"; watch: string; seconds?: number }
   | { action: "stopWatch"; watch: string }
@@ -256,6 +258,12 @@ function applyAction(a: Action): void {
       break;
     case "ackAlert":
       board.acknowledge(String(a.alert), "board");
+      break;
+    case "logTemp":
+      board.logTemp(String(a.temp), Number(a.value));
+      break;
+    case "clearTemp":
+      board.clearTemp(String(a.temp));
       break;
     case "extendTimer":
       board.extendTimer(String(a.timer), extraSeconds(a.seconds));

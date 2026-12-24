@@ -468,9 +468,9 @@ function ringingTimers() {
 
 const tapKey = (t) => `${t.id}@${t.endsAt}`;
 
-const WATCH_TITLE = { done: "it's done", warn: "take a look", ended: "watch finished", lost: "can't see" };
+const WATCH_TITLE = { done: "it's done", warn: "take a look", ended: "watch finished", lost: "can't see", temp: "target reached" };
 
-/** Everything ringing right now: ended timers and camera watch alerts. */
+/** Everything ringing right now: ended timers, temperatures at their target and camera watch alerts. */
 function ringing() {
   if (!state) return [];
   const timers = ringingTimers().map((t) => ({
@@ -493,7 +493,7 @@ function ringing() {
       watchId: a.watchId,
       title: `${a.label}: ${WATCH_TITLE[a.kind] ?? a.kind}`,
       detail: a.detail ?? "",
-      when: "Seen",
+      when: a.kind === "temp" ? "Read" : "Seen",
       at: a.firedAt,
       ack: () => act("ackAlert", { alert: a.id }),
       ...(a.kind === "done" || a.kind === "ended" ? watchExtension(a.watchId) : {}),
@@ -639,6 +639,13 @@ function renderTimers() {
     if (want !== el) wrap.insertBefore(el, want ?? null);
     keep.add(t.id);
   }
+  for (const p of state.temps ?? []) {
+    const el = existing.get(p.id) ?? tempTile(p.id);
+    renderTemp(el, p, now);
+    const want = wrap.children[keep.size];
+    if (want !== el) wrap.insertBefore(el, want ?? null);
+    keep.add(p.id);
+  }
   for (const [id, el] of existing) if (!keep.has(id)) el.remove();
   renderWatches();
   updateAlarm();
@@ -668,6 +675,92 @@ function onTimerTap(id) {
 }
 
 setInterval(renderTimers, 250);
+
+// ---- Temperatures: a card beside the timers, tap to enter a reading ----
+
+const TEMP_STALE_MS = 5 * 60_000;
+let editingTemp = null;
+let typed = "";
+
+function tempTile(id) {
+  const el = document.createElement("button");
+  el.type = "button";
+  el.className = "timer temp";
+  el.dataset.id = id;
+  el.innerHTML =
+    '<span class="t-label"></span><span class="t-left"><b></b><small></small></span><span class="t-sub"><span class="t-then"></span><span class="t-at"></span></span><span class="t-bar"></span>';
+  el.addEventListener("click", () => openTemp(id));
+  return el;
+}
+
+/** "~20:30–20:32" */
+function etaText(eta) {
+  const [from, to] = [clock(eta.from), clock(eta.to)];
+  return from === to ? `~${to}` : `~${from}–${to}`;
+}
+
+function renderTemp(el, p, now) {
+  const ago = now - p.at;
+  const status = p.reached ? "target reached" : p.eta && p.eta.to > now ? etaText(p.eta) : p.near ? "almost there" : "";
+  el.classList.toggle("stale", ago > TEMP_STALE_MS);
+  el.classList.toggle("soon", p.near && ago <= TEMP_STALE_MS);
+  el.classList.toggle("reached", p.reached);
+  el.querySelector(".t-label").textContent = p.label;
+  el.querySelector("b").textContent = `${p.value}°`;
+  el.querySelector("small").textContent = p.target === undefined ? p.unit : `/ ${p.target}°${p.unit}`;
+  el.querySelector(".t-then").textContent = status;
+  el.querySelector(".t-at").textContent = ago < 60_000 ? "just now" : `${Math.floor(ago / 60_000)} min ago`;
+  el.querySelector(".t-bar").style.transform = `scaleX(${p.progress ?? 0})`;
+}
+
+function openTemp(id) {
+  const p = state?.temps?.find((x) => x.id === id);
+  if (!p) return;
+  editingTemp = id;
+  typed = "";
+  $("temp-title").textContent = p.label;
+  $("temp-last").textContent = `Last ${p.value}°${p.unit} at ${clock(p.at)}${p.target === undefined ? "" : ` · target ${p.target}°${p.unit}`}`;
+  $("temp-unit").textContent = `°${p.unit}`;
+  typeTemp("");
+  openSheet("temp-sheet");
+}
+
+function typeTemp(key) {
+  if (key === "⌫") typed = typed.slice(0, -1);
+  else if (key === "." ? !typed.includes(".") : typed.replace(".", "").length < 4) typed += key;
+  $("temp-typed").textContent = typed || "–";
+  $("temp-save").disabled = !(Number(typed) > 0);
+}
+
+function saveTemp() {
+  if (!editingTemp || !(Number(typed) > 0)) return;
+  act("logTemp", { temp: editingTemp, value: Number(typed) });
+  closeSheets();
+}
+
+$("temp-pad").replaceChildren(
+  ..."123456789.0⌫".split("").map((key) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = key;
+    if (key === "⌫") b.setAttribute("aria-label", "Delete");
+    b.addEventListener("click", () => typeTemp(key));
+    return b;
+  }),
+);
+$("temp-save").addEventListener("click", saveTemp);
+$("temp-clear").addEventListener("click", () => {
+  if (editingTemp) act("clearTemp", { temp: editingTemp });
+  closeSheets();
+});
+document.addEventListener("keydown", (e) => {
+  if ($("temp-sheet").hidden || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (/^[0-9.]$/.test(e.key)) typeTemp(e.key);
+  else if (e.key === "Backspace") typeTemp("⌫");
+  else if (e.key === "Enter" && Number(typed) > 0) saveTemp();
+  else return;
+  e.preventDefault();
+});
 
 // ---- Camera watches: the latest note from each, on the board ----
 
@@ -1248,6 +1341,7 @@ function closeSheets() {
   for (const s of document.querySelectorAll(".sheet")) s.hidden = true;
   $("sheet-backdrop").hidden = true;
   editingTimer = null;
+  editingTemp = null;
   placeEyeVideo();
 }
 
