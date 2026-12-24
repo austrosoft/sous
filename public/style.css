@@ -569,6 +569,54 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
   .next li:nth-child(n + 4) { display: none; }
 }
 
+/* ---- Several dishes ---- */
+.n-tags { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.n-tags:empty { display: none; }
+.dish-tag { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 11px; border-radius: 999px; font-size: 14px; font-weight: 800; color: #17110c; background: var(--dish); }
+.step-time { font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--muted); }
+.next .n-tags { margin-bottom: 3px; }
+.current .dish-tag { font-size: clamp(16px, 2.6vh, 24px); }
+.current .step-time { font-size: clamp(17px, 2.6vh, 24px); }
+.step-row.done .n-tags { opacity: 0.45; }
+.notice .btn.shift { background: var(--grad); color: #2a1408; border-color: transparent; white-space: nowrap; }
+
+/* The Plan tab: read from across the kitchen, so it takes the whole screen. */
+#steps-sheet.plan-open { width: min(100%, 1720px); height: calc(100dvh - var(--safe-top) - 8px); max-height: none; }
+.plan-open .sheet-sub, .plan-open .full-recipe { display: none; }
+@media (min-width: 501px) {
+  .plan-open h2 { display: none; }
+  .plan-open .sheet-top { display: grid; grid-template-columns: 1fr auto; align-items: center; }
+  .plan-open .sheet-top header { grid-column: 2; grid-row: 1; }
+  .plan-open .tabs { grid-column: 1; grid-row: 1; }
+}
+.plan-open .steps-list { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+.plan-status { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex: 0 0 auto; white-space: nowrap; font-family: var(--round); font-size: clamp(20px, min(4.4vh, 5vw), 40px); color: var(--ok); }
+.plan-status.late { color: #ff8d8d; }
+.plan-status .btn { background: var(--grad); color: #2a1408; border-color: transparent; }
+.plan { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; margin: 0 4px; }
+.plan-axis { position: relative; flex: 0 0 auto; height: 30px; font-size: 18px; font-weight: 650; font-variant-numeric: tabular-nums; color: var(--muted); }
+.plan-axis > * { position: absolute; translate: -50% 0; }
+.plan-axis b { padding: 1px 9px; border-radius: 999px; background: #fff; color: #17110c; z-index: 2; }
+.plan-rows { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: clamp(4px, 1.2vh, 14px); }
+.plan-row { flex: 1 1 0; min-height: 58px; max-height: 190px; display: flex; flex-direction: column; gap: 4px; }
+.plan-head { display: flex; align-items: baseline; gap: 14px; min-width: 0; position: relative; z-index: 3; font-size: clamp(17px, min(5vh, 4.2vw), 42px); line-height: 1.15; white-space: nowrap; }
+.plan-head b { font-family: var(--round); color: var(--dish); flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
+.plan-next { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.plan-next.late { color: #ff8d8d; }
+.plan-serve { color: var(--muted); font-size: 0.7em; font-weight: 600; font-variant-numeric: tabular-nums; }
+.plan-track { position: relative; flex: 1 1 auto; min-height: 26px; border-radius: 12px; background: var(--glass); }
+.plan-step { position: absolute; inset-block: 0; box-sizing: border-box; padding: 0 8px; border-radius: 10px; border: 2px solid #1c1815; background: var(--dish); color: #17110c; display: flex; align-items: center; overflow: hidden; white-space: nowrap; font-size: clamp(14px, 2.3vh, 22px); font-weight: 700; }
+.plan-step.done { background: rgba(255, 255, 255, 0.14); color: var(--dim); }
+.plan-step.late { background: #ff4f5e; color: #fff; }
+.plan-now { position: absolute; top: -3px; bottom: -3px; width: 3px; translate: -50% 0; border-radius: 3px; background: #fff; box-shadow: 0 0 10px rgba(0, 0, 0, 0.8); z-index: 2; pointer-events: none; }
+
+/* On a phone the button alone says how late it is. */
+@media (max-width: 500px) {
+  .notice.late span { display: none; }
+  .notice.late .shift { flex: 1; }
+  .plan-status .btn { padding: 10px 14px; font-size: 14px; }
+}
+
 /* ---- Sheets ---- */
 .backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.5); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); animation: fade-in 0.3s var(--ease); }
 @keyframes fade-in { from { opacity: 0; } }
@@ -600,7 +648,7 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
   background: rgba(28, 24, 21, 0.92); -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur);
 }
 #steps-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; margin-right: 12px; }
-.tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding: 4px; border-radius: 16px; background: var(--glass); border: 1px solid var(--hair); }
+.tabs { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; padding: 4px; border-radius: 16px; background: var(--glass); border: 1px solid var(--hair); }
 .tabs button {
   border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 16px; font-weight: 650;
   padding: 10px 4px; border-radius: 12px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px;
@@ -615,6 +663,7 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
 .tabs button[data-count="✓"]::after { background: rgba(63, 217, 154, 0.18); color: var(--ok); }
 .sheet-sub { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: -2px; }
 .sheet-sub .hint { font-size: 14px; padding-left: 4px; min-width: 0; }
+.tabs button[hidden], .tool[hidden] { display: none; }
 .units { display: flex; flex: 0 0 auto; padding: 3px; gap: 2px; border-radius: 999px; background: var(--glass); border: 1px solid var(--hair); }
 .units button {
   border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 14px; font-weight: 650;
