@@ -158,7 +158,12 @@ function handle(msg) {
     case "closePanels":
       if (eyeOnly()) break;
       closeSheets();
+      closePhoto();
       if (!$("recipes").hidden) closeRecipes();
+      break;
+    case "watchPhoto":
+      watchPhotos.set(msg.watch, { at: msg.at, data: msg.data });
+      showWatchPhotos();
       break;
     case "capture":
       captureFrame(msg.reqId, msg.region, msg.light === true, msg.small === true);
@@ -482,6 +487,7 @@ function ringing() {
     .map((a) => ({
       key: a.id,
       kind: a.kind,
+      watchId: a.watchId,
       title: `${a.label}: ${WATCH_TITLE[a.kind] ?? a.kind}`,
       detail: a.detail ?? "",
       when: "Seen",
@@ -709,6 +715,12 @@ function renderWatchSheet() {
   $("watch-title").textContent = `${w.camera}: ${w.brief}`;
   $("watch-goal").textContent = `Done when: ${noStop(w.doneWhen)}. Warn when: ${noStop(w.warnWhen)}.`;
   $("watch-stop").hidden = w.status !== "active";
+  $("watch-photo").hidden = !w.photoAt;
+  if ($("watch-photo").dataset.id !== w.id) {
+    $("watch-photo").dataset.id = w.id;
+    $("watch-photo").replaceChildren(photoButton(w.id));
+  }
+  showWatchPhotos();
   if ($("watch-more").dataset.id !== w.id) {
     $("watch-more").dataset.id = w.id;
     $("watch-more").replaceChildren(moreTimeButtons(watchLength(w), (seconds) => act("extendWatch", { watch: w.id, seconds })));
@@ -730,6 +742,59 @@ function renderWatchSheet() {
   if (!w.notes.length) $("watch-notes").textContent = "No looks yet.";
 }
 
+// ---- The last photo a watch took. Only the latest is ever kept, and only while the watch is on the board. ----
+
+const watchPhotos = new Map(); // watch id -> { at, data }
+const photoAsked = new Map(); // watch id -> photoAt last asked for
+
+/** A picture box of fixed size, so nothing moves when the photo arrives. Tap to enlarge. */
+function photoButton(id) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "watch-photo";
+  b.dataset.watch = id;
+  b.setAttribute("aria-label", "Last photo, tap to enlarge");
+  b.innerHTML = '<img alt="" hidden><span></span>';
+  b.addEventListener("click", (e) => {
+    e.stopPropagation(); // on an alarm, the card behind it means "Got it"
+    if (!watchPhotos.has(id)) return;
+    $("photo-view").dataset.watch = id;
+    $("photo-view").hidden = false;
+    showWatchPhotos();
+  });
+  return b;
+}
+
+function closePhoto() {
+  $("photo-view").hidden = true;
+  $("photo-view").querySelector("img").removeAttribute("src");
+}
+
+/** Fill every picture box on screen, asking the server for photos that are missing or old. */
+function showWatchPhotos() {
+  const watches = new Map((state?.watches ?? []).map((w) => [w.id, w]));
+  for (const id of watchPhotos.keys()) if (!watches.has(id)) watchPhotos.delete(id);
+  for (const id of photoAsked.keys()) if (!watches.has(id)) photoAsked.delete(id);
+  const view = $("photo-view");
+  if (!view.hidden && !watches.has(view.dataset.watch)) closePhoto();
+  for (const box of document.querySelectorAll("#alarm-list .watch-photo, #watch-sheet:not([hidden]) .watch-photo, #photo-view:not([hidden])")) {
+    const id = box.dataset.watch;
+    const photoAt = watches.get(id)?.photoAt;
+    if (photoAt && photoAt !== photoAsked.get(id) && ws?.readyState === WebSocket.OPEN) {
+      photoAsked.set(id, photoAt);
+      send({ type: "getWatchPhoto", watch: id });
+    }
+    const photo = watchPhotos.get(id);
+    if (!photo) continue;
+    const img = box.querySelector("img");
+    if (img.getAttribute("src") !== photo.data) img.src = photo.data;
+    img.hidden = false;
+    box.querySelector("span").textContent = `Photo from ${new Date(photo.at - clockSkew).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`;
+  }
+}
+
+$("photo-view").addEventListener("click", closePhoto);
+
 // ---- Alarm card: covers whatever is on screen until someone taps "Got it" ----
 
 function renderAlarm() {
@@ -744,6 +809,10 @@ function renderAlarm() {
       row.dataset.key = x.key;
       row.innerHTML =
         '<div class="alarm-label"></div><div class="alarm-detail"></div><div class="alarm-ago"></div><button type="button" class="btn alarm-got">Got it</button><div class="alarm-more"><span>Not done yet?</span></div>';
+      if (state.watches?.find((w) => w.id === x.watchId)?.photoAt) {
+        row.classList.add("with-photo");
+        row.prepend(photoButton(x.watchId));
+      }
       if (x.extend) row.querySelector(".alarm-more").append(moreTimeButtons(x.lengthSec, x.extend));
       else row.querySelector(".alarm-more").remove();
       // The whole card is the button. Ignore the first moment, so a tap meant
@@ -760,6 +829,7 @@ function renderAlarm() {
     rows.delete(x.key);
   }
   for (const el of rows.values()) el.remove();
+  showWatchPhotos();
   $("alarm").hidden = !items.length;
   $("alarm").classList.toggle("good", items.length > 0 && items.every((x) => x.kind === "done"));
 }
