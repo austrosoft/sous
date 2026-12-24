@@ -1,12 +1,13 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { Alert, Timer } from "./board.js";
+import type { Alert, Notice, Timer } from "./board.js";
+import type { EyeRecord } from "./guard.js";
 import type { Probe } from "./temps.js";
 import type { Watch } from "./watches.js";
 
 /**
- * Timers, alerts, temperatures and camera watches, in SQLite, so they survive a restart or redeploy.
+ * Timers, alerts, notices, temperatures, cameras and camera watches, in SQLite, so they survive a restart or redeploy.
  * Without a path the database lives in memory only.
  */
 export class Store {
@@ -22,19 +23,29 @@ export class Store {
       CREATE TABLE IF NOT EXISTS timers (id TEXT PRIMARY KEY, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS alerts (id TEXT PRIMARY KEY, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS probes (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS notices (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS eyes (id TEXT PRIMARY KEY, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS watches (id TEXT PRIMARY KEY, data TEXT NOT NULL);
     `);
   }
 
-  load(): { timers: Timer[]; alerts: Alert[]; probes: Probe[] } {
-    return { timers: this.read("timers"), alerts: this.read("alerts"), probes: this.read("probes") };
+  load(): { timers: Timer[]; alerts: Alert[]; probes: Probe[]; notices: Notice[] } {
+    return { timers: this.read("timers"), alerts: this.read("alerts"), probes: this.read("probes"), notices: this.read("notices") };
+  }
+
+  loadEyes(): EyeRecord[] {
+    return this.read("eyes");
+  }
+
+  saveEyes(eyes: EyeRecord[]): void {
+    this.replace({ eyes });
   }
 
   loadWatches(): Watch[] {
     return this.read("watches");
   }
 
-  private read<T>(table: "timers" | "alerts" | "probes" | "watches"): T[] {
+  private read<T>(table: "timers" | "alerts" | "probes" | "notices" | "eyes" | "watches"): T[] {
     return this.db
       .prepare(`SELECT data FROM ${table} ORDER BY rowid`)
       .all()
@@ -42,8 +53,8 @@ export class Store {
   }
 
   /** Save the lists together: a fired timer and its alert never get separated. */
-  save(timers: Timer[], alerts: Alert[], probes: Probe[]): void {
-    this.replace({ timers, alerts, probes });
+  save(timers: Timer[], alerts: Alert[], probes: Probe[], notices: Notice[]): void {
+    this.replace({ timers, alerts, probes, notices });
   }
 
   saveWatches(watches: Watch[]): void {

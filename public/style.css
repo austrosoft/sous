@@ -399,6 +399,11 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
   border-radius: 999px; background: rgba(255, 79, 94, 0.16); border: 1px solid rgba(255, 79, 94, 0.4);
   color: #ffc4c9; font-size: 17px; font-weight: 650;
 }
+.notices { display: flex; flex-wrap: wrap; gap: 8px; flex: 0 0 auto; }
+.notices:not(:empty) { margin-bottom: 10px; }
+.notice { flex: 1 1 280px; min-width: 0; box-sizing: border-box; display: flex; align-items: center; gap: 10px; padding: 5px 5px 5px 18px; border-radius: 999px; background: rgba(255, 181, 71, 0.14); border: 1px solid rgba(255, 181, 71, 0.35); color: #ffd9a0; font-size: 17px; font-weight: 650; }
+.notice span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.notice .btn { padding: 9px 20px; }
 .sound-bar span { flex: 1; white-space: nowrap; }
 .sound-bar .btn { background: var(--ring-grad); border-color: transparent; color: #fff; padding: 10px 18px; white-space: nowrap; }
 .alarm {
@@ -481,6 +486,14 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
   .strip:has(.watch) ~ .main .next li:nth-child(n) { display: none; }
 }
 
+/* A camera notice on a phone is one slim line, and the step comes first. */
+@media (orientation: portrait) and (max-width: 500px) {
+  .notices { gap: 5px; }
+  .notice { flex-basis: 100%; padding: 2px 3px 2px 14px; font-size: 15px; }
+  .notice .btn { padding: 5px 16px; font-size: 14px; }
+  .notices:has(.notice) ~ .main .next li:nth-child(n) { display: none; }
+}
+
 /* Landscape: height is scarce, so timers and watches share a row. */
 @media (orientation: landscape) {
   .strip { flex: 0 0 auto; display: flex; gap: 8px 14px; }
@@ -499,6 +512,9 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
   .watch .w-head { display: none; }
   .watch .w-note { font-size: 15px; }
   .watch .w-next { max-width: none; }
+  .notices:not(:empty) { margin-bottom: 6px; }
+  .notice { padding: 2px 3px 2px 14px; font-size: 15px; }
+  .notice .btn { padding: 5px 16px; font-size: 14px; }
   .sound-bar { margin-bottom: 6px; padding: 3px 3px 3px 14px; font-size: 14px; }
   .sound-bar .btn { padding: 6px 14px; font-size: 14px; }
   .timer { padding: 4px 14px 16px; }

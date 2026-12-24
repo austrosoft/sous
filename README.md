@@ -76,7 +76,7 @@ The token in the path is the authentication, so treat this URL like a password. 
 | `wait_for_alert` | Experimental: stays open until something rings, for up to 220 seconds (Claude drops tool calls at 240), so Claude can speak up by itself |
 | `log_temp` / `clear_temp` | Notes a temperature and its target. From the third reading it replies with the rise per minute and a range for when the target is reached. `clear_temp` takes it off the board |
 | `acknowledge_alert` | Dismisses whatever is ringing (timer or watch) on every board and cancels the repeat push. With nothing ringing, closes panels left open |
-| `list_cameras` | Lists the connected eyes |
+| `list_cameras` | Lists the connected eyes, and any lost in the last hour |
 | `look` | Takes one full-resolution photo with an eye and returns it to Claude; `region` zooms into part of the frame at native resolution, `light` turns on the torch or flash for that one shot |
 | `start_watch` | Watches something through an eye: checks at an interval, leaves a note on the board each time, and rings when it is done, looks wrong, can't be seen or time runs out |
 | `watch_status` | Latest verdict, history and latest photo of a watch |
@@ -108,6 +108,24 @@ Tap **Eye** and choose **Keep the board, camera behind it**. The board stays as 
 - **Rename** changes the name Claude uses.
 - If you reload the page, it comes back as the same eye.
 
+## Camera warnings
+
+If an eye drops off while you're cooking (steps still open, or a timer or watch running) and isn't back within 30 seconds, the board says so with a soft sound and your phone gets one push. It clears by itself when the camera returns. Turning the eye off with its button is fine.
+
+A low battery works the same way. Android's Chrome reports it by itself. Safari doesn't let web pages read the battery, so on an iPhone or iPad set it up once in the **Shortcuts** app, on the device that is the camera:
+
+1. **Automation → + → Battery Level**, choose **Falls Below 20%** and **Run Immediately**.
+2. Add the action **Get Contents of URL** with `https://your-host/api/eye-battery`.
+3. Open its details: Method **POST**, a header `Authorization` with the value `Bearer YOUR_SOUS_TOKEN`, and Request Body **JSON** with `camera` (text, the eye's name, for example `stove`) and `level` (number, `20`). For the exact level, add **Get Battery Level** before it and use its result.
+4. For a last warning, make a second automation for **Falls Below 10%** with `level` `10`.
+
+Each camera warns at most every 30 minutes, and again at 10% or below. Levels above 20 clear the warning. To try it:
+
+```sh
+curl -X POST https://your-host/api/eye-battery -H "Authorization: Bearer YOUR_SOUS_TOKEN" \
+  -H "Content-Type: application/json" -d '{"camera":"stove","level":20}'
+```
+
 ## Development
 
 ```sh
@@ -115,7 +133,7 @@ npm test          # unit and integration tests
 npm run typecheck
 ```
 
-`src/board.ts` is the board state, `src/clock.ts` handles kitchen clock times, `src/store.ts` saves timers and alerts, `src/alarms.ts` raises alerts and sends pushes through `src/notify.ts`, `src/cameras.ts` is the eye registry and on-demand capture, `src/temps.ts` estimates when a temperature reaches its target, `src/watches.ts` runs camera watches with `src/vision.ts` judging each photo, `src/recipes.ts` is the GitHub-backed recipe store, `src/mcp.ts` holds the MCP tools, and `src/index.ts` is the HTTP, WebSocket and auth layer. The UI is plain HTML, CSS and JS in `public/` with no build step.
+`src/board.ts` is the board state, `src/clock.ts` handles kitchen clock times, `src/store.ts` saves timers and alerts, `src/alarms.ts` raises alerts and sends pushes through `src/notify.ts`, `src/cameras.ts` is the eye registry and on-demand capture, `src/temps.ts` estimates when a temperature reaches its target, `src/guard.ts` warns when an eye drops off or runs low, `src/watches.ts` runs camera watches with `src/vision.ts` judging each photo, `src/recipes.ts` is the GitHub-backed recipe store, `src/mcp.ts` holds the MCP tools, and `src/index.ts` is the HTTP, WebSocket and auth layer. The UI is plain HTML, CSS and JS in `public/` with no build step.
 
 ## License
 

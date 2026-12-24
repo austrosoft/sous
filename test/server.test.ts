@@ -151,7 +151,7 @@ test("look asks the eye for a picture and returns it as an image", async () => {
   eye.ws.close();
   await new Promise((r) => setTimeout(r, 100));
   const after = await call("list_cameras");
-  assert.match(after.body.result.content[0].text, /No cameras/);
+  assert.match(after.body.result.content[0].text, /No cameras[^]*Lost: Stove, at \d\d:\d\d/);
 });
 
 test("every reply says what is ringing until it is acknowledged", async () => {
@@ -229,6 +229,30 @@ test("wait_for_alert returns when something rings, without blocking other calls"
   assert.ok(Date.now() - started < 4000);
   assert.match((await call("wait_for_alert")).body.result.content[0].text, /"Eggs"/, "still ringing");
   await call("acknowledge_alert");
+});
+
+test("a battery report shows on the board, and can be dismissed by hand or by Claude", async () => {
+  const post = (body: object, token = TOKEN) =>
+    fetch(`${BASE}/api/eye-battery`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify(body),
+    });
+  assert.equal((await post({ camera: "stove", level: 20 }, "wrong-token-0123")).status, 401);
+  assert.equal((await post({ camera: "stove" })).status, 400);
+  const screen = await connect();
+  await screen.next("state");
+  const shown = screen.next("state");
+  assert.equal((await post({ camera: "stove", level: "20%" })).status, 200);
+  const { notices } = (await shown).board;
+  assert.equal(notices[0].text, "Stove camera: 20% battery");
+  assert.match((await call("get_board")).body.result.content[0].text, /Stove camera: 20% battery/);
+  const gone = screen.next("state");
+  screen.ws.send(JSON.stringify({ type: "action", action: "dismissNotice", notice: notices[0].id }));
+  assert.equal((await gone).board.notices.length, 0);
+  await post({ camera: "stove", level: 9 });
+  assert.match((await call("acknowledge_alert")).body.result.content[0].text, /Dismissed: Stove camera: 9% battery/);
+  screen.ws.close();
 });
 
 // Keep last: it locks this address out.
