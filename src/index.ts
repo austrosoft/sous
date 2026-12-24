@@ -114,7 +114,7 @@ app.get("/health", (_req, res) => {
 // path: https://host/mcp/<token>. A Bearer header on /mcp also works.
 
 async function handleMcp(req: Request, res: Response) {
-  const server = createMcpServer({ board, cameras, watches, recipes, publicUrl: PUBLIC_URL, pushEnabled: !!notify });
+  const server = createMcpServer({ board, cameras, watches, recipes, publicUrl: PUBLIC_URL, closePanels, pushEnabled: !!notify });
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   res.on("close", () => {
     void transport.close();
@@ -181,9 +181,16 @@ function stateMessage(): string {
   });
 }
 
-function broadcast(): void {
-  const msg = stateMessage();
+function sendAll(msg: string): void {
   for (const ws of clients) if (ws.readyState === ws.OPEN) ws.send(msg);
+}
+
+function broadcast(): void {
+  sendAll(stateMessage());
+}
+
+function closePanels(): void {
+  sendAll(JSON.stringify({ type: "closePanels" }));
 }
 
 board.on("change", broadcast);
@@ -192,10 +199,7 @@ watches.on("change", broadcast);
 
 // Screens reconnect when these stop arriving, so a silently dead connection
 // can't leave a board showing old timers.
-setInterval(() => {
-  const msg = JSON.stringify({ type: "heartbeat" });
-  for (const ws of clients) if (ws.readyState === ws.OPEN) ws.send(msg);
-}, 10_000);
+setInterval(() => sendAll(JSON.stringify({ type: "heartbeat" })), 10_000);
 
 type Action =
   | { action: "done"; step: string }

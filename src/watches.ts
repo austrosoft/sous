@@ -49,8 +49,6 @@ export interface StartWatch {
 
 const MAX_ACTIVE = 4;
 const KEEP_FINISHED = 10;
-/** How long a finished watch stays on the boards. */
-const SHOW_FINISHED_MS = 15 * 60_000;
 /** Checks that fail in a row before it rings. */
 const FAILURES_BEFORE_ALERT = 3;
 const RECONNECT_MS = 15_000;
@@ -145,9 +143,10 @@ export class Watches extends EventEmitter {
     return this.photos.get(id)?.latest;
   }
 
-  /** What the boards show: running watches and recently finished ones. */
-  forBoards(now = Date.now()): Watch[] {
-    return structuredClone(this.watches.filter((w) => w.status === "active" || (w.finishedAt ?? 0) > now - SHOW_FINISHED_MS));
+  /** What the boards show: running watches, and finished ones until someone acknowledges them. */
+  forBoards(): Watch[] {
+    const ringing = new Set(this.board.unacknowledged().map((a) => a.watchId));
+    return structuredClone(this.watches.filter((w) => w.status === "active" || ringing.has(w.id)));
   }
 
   private active(): Watch[] {

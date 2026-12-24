@@ -149,3 +149,33 @@ test("watches survive a restart, and need a key", () => {
     /ANTHROPIC_API_KEY/,
   );
 });
+
+test("a finished watch leaves the boards once someone acknowledges it", async () => {
+  const { watches, board, start, step } = setup([
+    { sees: "Golden", verdict: "done", confidence: "high" },
+    { sees: "Golden", verdict: "done", confidence: "high" },
+  ]);
+  const first = start().id;
+  const second = start().id;
+  await step(first);
+  await step(second);
+  assert.deepEqual(watches.forBoards().map((w) => w.id), [first, second], "still ringing");
+  board.acknowledge(first, "board");
+  assert.deepEqual(watches.forBoards().map((w) => w.id), [second]);
+  watches.stop(second, "claude");
+  assert.deepEqual(watches.forBoards(), []);
+  assert.equal(watches.get(first).notes.length, 1, "Claude can still read it");
+
+  const running = start().id;
+  assert.deepEqual(watches.forBoards().map((w) => w.id), [running]);
+  watches.stop(running, "board");
+  assert.deepEqual(watches.forBoards(), [], "stopping clears it at once");
+});
+
+test("ingredients and tools can be ticked by name", () => {
+  const { board } = setup([]);
+  board.setItems({ ingredients: [{ text: "Sugar" }, { text: "Brown sugar" }, { text: "Large eggs" }], tools: [{ text: "Spatula" }] });
+  assert.deepEqual(board.setHaveByName(["sugar", "eggs", "whisk"], true), { ticked: ["Sugar", "Large eggs"], missing: ["whisk"] });
+  assert.equal(board.setHaveByName(["all"], false).ticked.length, 4);
+  assert.ok(board.snapshot.ingredients!.every((i) => !i.have));
+});
