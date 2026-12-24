@@ -101,6 +101,21 @@ test("a restart while ringing keeps the follow-up", () => {
   assert.deepEqual(labels(second), ["Smelts out"]);
 });
 
+test("waiting for an alert ends on a ring, a timeout or a disconnect, and cleans up", async () => {
+  const b = new Board();
+  assert.equal(await b.waitForAlert(5), false);
+  const gone = new AbortController();
+  const left = b.waitForAlert(60_000, gone.signal);
+  gone.abort();
+  assert.equal(await left, false);
+  const waiting = b.waitForAlert(60_000);
+  b.raiseWatchAlert("warn", "w1", "Stove", "Smoke");
+  assert.equal(await waiting, true);
+  assert.equal(await b.waitForAlert(60_000), true, "already ringing");
+  assert.equal(b.unacknowledged().length, 1);
+  assert.equal(b.listenerCount("alert"), 0);
+});
+
 test("timers and alerts survive a restart, including one that ended while down", () => {
   const { json, db } = files();
   let store = new Store(db);

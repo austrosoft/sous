@@ -130,7 +130,8 @@ function emptyState(): BoardState {
 
 /**
  * The single shared kitchen board. Every device and the MCP tools read and
- * write this; each change emits "change" so connected screens update.
+ * write this; each change emits "change" so connected screens update, and
+ * "alert" when something starts ringing.
  */
 export class Board extends EventEmitter {
   private state: BoardState;
@@ -504,6 +505,7 @@ export class Board extends EventEmitter {
     if (!due.length) return [];
     const raised = due.map((t) => this.raise(t, now));
     this.commit();
+    this.emit("alert");
     return raised.map((a) => ({ ...a }));
   }
 
@@ -522,6 +524,7 @@ export class Board extends EventEmitter {
     };
     this.alerts.push(alert);
     this.commit();
+    this.emit("alert");
     return { ...alert };
   }
 
@@ -541,6 +544,27 @@ export class Board extends EventEmitter {
 
   unacknowledged(): Alert[] {
     return this.alerts.filter((a) => !a.ackAt).map((a) => ({ ...a }));
+  }
+
+  /**
+   * Wait until something rings: at once if it already is, else until an alert
+   * is raised, the time is up, or the caller gives up. Says whether it rang.
+   */
+  async waitForAlert(ms: number, signal?: AbortSignal): Promise<boolean> {
+    if (!this.unacknowledged().length && !signal?.aborted) {
+      await new Promise<void>((resolve) => {
+        const finish = () => {
+          clearTimeout(timeout);
+          this.off("alert", finish);
+          signal?.removeEventListener("abort", finish);
+          resolve();
+        };
+        const timeout = setTimeout(finish, ms);
+        this.on("alert", finish);
+        signal?.addEventListener("abort", finish);
+      });
+    }
+    return this.unacknowledged().length > 0;
   }
 
   recordPush(alertId: string, ok: boolean): void {
