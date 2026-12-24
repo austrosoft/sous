@@ -190,7 +190,30 @@ test("set_timer takes a clock time or a duration, and cancel_timer needs no name
   const at = await call("set_timer", { label: "Barszcz", at: "19:45" });
   assert.match(at.body.result.content[0].text, /rings at 19:45\./);
   assert.match((await call("adjust_timer", { minutes: 1 })).body.result.content[0].text, /left, rings at 19:46\./);
-  assert.match((await call("cancel_timer")).body.result.content[0].text, /Cancelled timer "Barszcz"/);
+  assert.match((await call("cancel_timer")).body.result.content[0].text, /Cancelled "Barszcz"/);
+});
+
+test("a flip and out chain runs from the board alone", async () => {
+  const screen = await connect();
+  await screen.next("state");
+  const set = await call("set_timer", { label: "Flip smelts", seconds: 1, then: [{ label: "Smelts out", minutes: 3 }] });
+  assert.match(set.body.result.content[0].text, /Then: "Smelts out" 3m, once acknowledged\./);
+  await new Promise((r) => setTimeout(r, 1500));
+  const flip = screen.messages.at(-1).board.timers.find((t: any) => t.label === "Flip smelts" && !t.dismissed);
+  const tap = JSON.stringify({ type: "action", action: "dismissTimer", timer: flip.id });
+  screen.ws.send(tap);
+  screen.ws.send(tap);
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(screen.messages.at(-1).board.timers.filter((t: any) => t.label === "Smelts out").length, 1);
+  await call("cancel_timer", { timer: "Smelts out" });
+
+  await call("set_timer", { label: "Flip", minutes: 3, then: [{ label: "Out", minutes: 2 }, { label: "Rest", minutes: 5 }] });
+  const early = (await call("next_timer")).body.result.content[0].text;
+  assert.match(early, /^Ended "Flip"\. Started "Out", 2m, rings at \d\d:\d\d\. Then: "Rest" 5m/);
+  assert.match((await call("cancel_timer")).body.result.content[0].text, /^Cancelled "Out"\. Also dropped: "Rest"\.$/);
+  assert.equal((await call("next_timer")).body.result.isError, true);
+  assert.equal((await call("set_timer", { label: "x", minutes: 1, then: [{ label: "y" }] })).body.result.isError, true);
+  screen.ws.close();
 });
 
 // Keep last: it locks this address out.

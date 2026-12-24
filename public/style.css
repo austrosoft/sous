@@ -135,7 +135,11 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
   display: block; font-family: var(--round); font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.02; letter-spacing: -0.03em;
   font-size: clamp(40px, min(30cqi, 12vh), 140px);
 }
-.timer .t-at { color: var(--muted); font-size: clamp(14px, 2vh, 20px); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; line-height: 1.2; }
+/* Ring time and what follows: side by side where the tile is wide enough. */
+.timer .t-sub { display: flex; flex-direction: column; font-size: clamp(14px, 2vh, 20px); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; line-height: 1.2; color: var(--muted); }
+.timer .t-then { overflow: hidden; text-overflow: ellipsis; color: var(--accent); }
+.timer .t-then:empty { display: none; }
+@container (min-width: 250px) { .timer .t-sub { flex-direction: row; gap: 12px; } }
 .timer .t-bar {
   position: absolute; left: 12px; right: 12px; bottom: 8px; height: 5px; border-radius: 5px;
   background: var(--grad); transform-origin: left; transition: transform 0.3s linear;
@@ -147,12 +151,16 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
 .timer.soon { background: rgba(255, 181, 71, 0.12); border-color: rgba(255, 181, 71, 0.3); }
 .timer.soon .t-left { color: var(--accent); }
 .timer.ringing { background: var(--ring-grad); border-color: transparent; animation: ring 0.9s ease-in-out infinite alternate; box-shadow: 0 0 40px -6px rgba(255, 60, 80, 0.8); }
-.timer.ringing .t-label, .timer.ringing .t-at { color: #fff; }
+.timer.ringing .t-label, .timer.ringing .t-sub, .timer.ringing .t-then { color: #fff; }
 .timer.ringing .t-label::before { background: #fff; }
 .timer.ringing .t-bar, .timer.ringing::after { display: none; }
 @keyframes ring { from { transform: scale(1); filter: brightness(0.95); } to { transform: scale(1.02); filter: brightness(1.2); } }
 @keyframes pop-in { from { transform: scale(0.85) translateY(-8px); opacity: 0; } to { transform: none; opacity: 1; } }
 @keyframes breathe { 50% { opacity: 0.35; } }
+
+.timer-next[hidden] { display: none; }
+.timer-next { width: 100%; }
+.timer-next small { font-size: 15px; font-weight: 600; opacity: 0.8; margin-left: 8px; }
 
 /* ---- Sous, the chef: a happy little pot ---- */
 .chef-bar {
@@ -395,6 +403,7 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
 .alarm.good { background: rgba(4, 34, 22, 0.72); }
 .alarm-row.good { background: var(--ok-grad); color: #03200f; box-shadow: 0 0 80px -10px rgba(63, 217, 154, 0.8); }
 .alarm-got { margin-top: 12px; background: #fff; color: #b01530; border: 0; font-family: var(--round); font-size: clamp(28px, 5vh, 44px); font-weight: 800; padding: clamp(16px, 3vh, 30px); }
+.alarm-got.starts { font-size: clamp(22px, min(7vw, 5vh), 44px); white-space: nowrap; }
 .alarm-row.good .alarm-got { color: #0b6b43; }
 .more-time, .alarm-more { display: flex; flex-direction: column; gap: 8px; }
 .quick-time, .own-time { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -476,7 +485,7 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
   .sound-bar { margin-bottom: 6px; padding: 3px 3px 3px 14px; font-size: 14px; }
   .sound-bar .btn { padding: 6px 14px; font-size: 14px; }
   .timer { padding: 4px 14px 16px; }
-  .timer .t-at { font-size: 13px; }
+  .timer .t-sub { font-size: 13px; }
   .timer .t-label { font-size: 13px; }
   .timer .t-left { font-size: clamp(28px, min(22cqi, 11vh), 64px); }
   .main { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); grid-template-rows: auto 1fr auto; gap: 8px 12px; }
