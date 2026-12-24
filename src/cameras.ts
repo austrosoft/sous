@@ -7,6 +7,8 @@ export interface Frame {
   mimeType: string;
   width: number;
   height: number;
+  /** A reduced copy, when asked for. Same format as data. */
+  small?: string;
   capturedAt: number;
   /** What the eye captured from, e.g. "photo 4032x3024" or "video frame 1920x1080". */
   source?: string;
@@ -114,7 +116,7 @@ export class Cameras {
     return eye;
   }
 
-  capture(name?: string, region?: Region, light = false): Promise<Frame & { camera: string }> {
+  capture(name?: string, region?: Region, light = false, small = false): Promise<Frame & { camera: string }> {
     const eye = this.resolveEye(name);
     const reqId = randomUUID();
     return new Promise((resolve, reject) => {
@@ -132,14 +134,14 @@ export class Cameras {
         reject,
         resolve: (f) => resolve({ ...f, camera: eye.name }),
       });
-      eye.socket.send(JSON.stringify({ type: "capture", reqId, region, light }));
+      eye.socket.send(JSON.stringify({ type: "capture", reqId, region, light, small }));
     });
   }
 
   /** Called when an eye answers a capture request. */
   deliver(
     eyeId: string,
-    msg: { reqId?: unknown; data?: unknown; width?: unknown; height?: unknown; error?: unknown; source?: unknown; lens?: unknown },
+    msg: { reqId?: unknown; data?: unknown; width?: unknown; height?: unknown; error?: unknown; source?: unknown; lens?: unknown; small?: unknown },
   ): void {
     const reqId = typeof msg.reqId === "string" ? msg.reqId : "";
     const p = this.pending.get(reqId);
@@ -163,6 +165,7 @@ export class Cameras {
       mimeType,
       width: Number(msg.width) || 0,
       height: Number(msg.height) || 0,
+      small: typeof msg.small === "string" ? msg.small.replace(/^data:image\/[a-z]+;base64,/, "") || undefined : undefined,
       capturedAt: Date.now(),
       source: typeof msg.source === "string" ? msg.source.slice(0, 80) : undefined,
       lens: typeof msg.lens === "string" ? msg.lens.slice(0, 80) : undefined,

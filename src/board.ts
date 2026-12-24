@@ -48,14 +48,26 @@ export interface Timer {
   alertId?: string;
 }
 
-export type AckBy = "board" | "claude" | "timer changed";
+export type AckBy = "board" | "claude" | "timer changed" | "newer alert";
 
-/** Raised when a timer ends. Rings and pushes until someone acknowledges it. */
+/**
+ * What a camera watch has to say: "done" (finish condition met), "warn",
+ * "ended" (time ran out first) or "lost" (it can't see any more).
+ */
+export type WatchAlertKind = "done" | "warn" | "ended" | "lost";
+
+/** Raised when a timer ends or a watch needs the cook. Rings and pushes until someone acknowledges it. */
 export interface Alert {
   id: string;
-  timerId: string;
+  /** Missing on alerts saved before watches existed: those are timers. */
+  kind?: "timer" | WatchAlertKind;
+  timerId?: string;
+  watchId?: string;
+  /** The timer's label or the camera's name. */
   label: string;
-  /** When the timer ended. */
+  /** For watches: what it saw. */
+  detail?: string;
+  /** When the timer ended or the watch noticed. */
   endedAt: number;
   /** When the server noticed; later than endedAt if it was down. */
   firedAt: number;
@@ -77,6 +89,8 @@ export interface BoardState {
   ingredients?: Item[];
   tools?: Item[];
   timers: Timer[];
+  /** Watch alerts still ringing, for the screens. Timers carry their own state. */
+  alerts?: Alert[];
   /** A short line from the sous chef, shown in its speech bubble. */
   note?: { text: string; at: number } | null;
   /** A recipe someone picked in the board's recipe browser, waiting for Claude to set it up. */
@@ -140,7 +154,7 @@ export class Board extends EventEmitter {
   }
 
   get snapshot(): BoardState {
-    return structuredClone(this.state);
+    return structuredClone({ ...this.state, alerts: this.alerts.filter((a) => a.watchId && !a.ackAt) });
   }
 
   /** Steps in display order: all prep, then all cook. */
@@ -373,6 +387,7 @@ export class Board extends EventEmitter {
   private raise(timer: Timer, now: number): Alert {
     const alert: Alert = {
       id: `a${this.nextAlertId++}`,
+      kind: "timer",
       timerId: timer.id,
       label: timer.label,
       endedAt: timer.endsAt,
@@ -401,6 +416,38 @@ export class Board extends EventEmitter {
     return raised.map((a) => ({ ...a }));
   }
 
+  /** A newer alert from the same watch replaces the one still ringing. */
+  raiseWatchAlert(kind: WatchAlertKind, watchId: string, camera: string, detail: string, now = Date.now()): Alert {
+    this.settleWatch(watchId, "newer alert");
+    const alert: Alert = {
+      id: `a${this.nextAlertId++}`,
+      kind,
+      watchId,
+      label: camera,
+      detail,
+      endedAt: now,
+      firedAt: now,
+      pushes: 0,
+    };
+    this.alerts.push(alert);
+    this.commit();
+    return { ...alert };
+  }
+
+  /** Silence whatever a watch still has ringing. */
+  acknowledgeWatch(watchId: string, by: AckBy): void {
+    if (this.settleWatch(watchId, by)) this.commit();
+  }
+
+  private settleWatch(watchId: string, by: AckBy): boolean {
+    const open = this.alerts.filter((a) => a.watchId === watchId && !a.ackAt);
+    for (const a of open) {
+      a.ackAt = Date.now();
+      a.ackBy = by;
+    }
+    return open.length > 0;
+  }
+
   unacknowledged(): Alert[] {
     return this.alerts.filter((a) => !a.ackAt).map((a) => ({ ...a }));
   }
@@ -414,12 +461,12 @@ export class Board extends EventEmitter {
     this.save();
   }
 
-  /** Acknowledge one alert (by alert id, timer id or label), or "all" of them. */
+  /** Acknowledge one alert (by alert id, timer or watch id, or label), or "all" of them. */
   acknowledge(ref: string, by: AckBy): Alert[] {
     const open = this.alerts.filter((a) => !a.ackAt);
     const lower = ref.trim().toLowerCase();
     const one =
-      open.find((a) => a.id === lower || a.timerId === lower) ??
+      open.find((a) => a.id === lower || a.timerId === lower || a.watchId === lower) ??
       open.find((a) => a.label.toLowerCase() === lower) ??
       open.find((a) => a.label.toLowerCase().includes(lower));
     const hits = lower === "all" ? open : one ? [one] : [];
@@ -491,19 +538,27 @@ export class Board extends EventEmitter {
     }
     const alerts = this.alerts.filter((a) => !a.ackAt || a.firedAt > now - ALERT_SHOW_MS).slice(-10);
     if (alerts.length) {
-      lines.push("", "Timer alerts (last 12 hours):");
+      lines.push("", "Alerts (last 12 hours):");
       for (const a of alerts) lines.push(`- ${a.id}: ${describeAlert(a, now)}`);
     }
     return lines.join("\n");
   }
 }
 
+/** Short headline for a watch alert, e.g. "Stove: done". */
+export function watchAlertTitle(a: Alert): string {
+  const what = { done: "done", warn: "needs you", ended: "watch finished", lost: "can't see" }[a.kind as WatchAlertKind];
+  return `${a.label}: ${what}`;
+}
+
 function describeAlert(a: Alert, now: number): string {
-  const parts = [`${a.label}, rang ${formatDuration((now - a.firedAt) / 1000)} ago`];
+  const what = a.watchId ? `${watchAlertTitle(a)} (watch ${a.watchId}: ${a.detail})` : a.label;
+  const parts = [`${what}, rang ${formatDuration((now - a.firedAt) / 1000)} ago`];
   const late = a.firedAt - a.endedAt;
   if (late > 10_000) parts.push(`${formatDuration(late / 1000)} late because the server was restarting`);
   if (!a.ackAt) parts.push("NOT ACKNOWLEDGED, still ringing");
   else if (a.ackBy === "timer changed") parts.push("stopped when the timer was changed or cancelled");
+  else if (a.ackBy === "newer alert") parts.push("replaced by a newer alert");
   else {
     const after = formatDuration((a.ackAt - a.firedAt) / 1000);
     parts.push(`acknowledged ${a.ackBy === "claude" ? "through Claude" : "on the board"} after ${after}`);

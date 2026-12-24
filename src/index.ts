@@ -12,6 +12,8 @@ import { createMcpServer, fillMissingItems } from "./mcp.js";
 import { createNotifier } from "./notify.js";
 import { RecipeStore } from "./recipes.js";
 import { Store } from "./store.js";
+import { createChecker } from "./vision.js";
+import { Watches } from "./watches.js";
 
 const env = process.env;
 const PORT = Number(env.PORT ?? 3000);
@@ -37,11 +39,20 @@ function openStore(): Store {
   }
 }
 
-const board = new Board(env.DATA_DIR ? join(env.DATA_DIR, "board.json") : undefined, openStore());
+const store = openStore();
+const board = new Board(env.DATA_DIR ? join(env.DATA_DIR, "board.json") : undefined, store);
 const notify = env.NOTIFY_URL
   ? createNotifier({ url: env.NOTIFY_URL, token: env.NOTIFY_TOKEN || undefined, clickUrl: PUBLIC_URL })
   : undefined;
 const cameras = new Cameras();
+const watches = new Watches(
+  board,
+  cameras,
+  store,
+  env.ANTHROPIC_API_KEY
+    ? createChecker({ apiKey: env.ANTHROPIC_API_KEY, model: env.SOUS_VISION_MODEL || "claude-opus-5-6" })
+    : undefined,
+);
 const recipes = env.RECIPES_REPO
   ? new RecipeStore({
       repo: env.RECIPES_REPO,
@@ -103,7 +114,7 @@ app.get("/health", (_req, res) => {
 // path: https://host/mcp/<token>. A Bearer header on /mcp also works.
 
 async function handleMcp(req: Request, res: Response) {
-  const server = createMcpServer({ board, cameras, recipes, publicUrl: PUBLIC_URL, pushEnabled: !!notify });
+  const server = createMcpServer({ board, cameras, watches, recipes, publicUrl: PUBLIC_URL, pushEnabled: !!notify });
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   res.on("close", () => {
     void transport.close();
@@ -165,6 +176,7 @@ function stateMessage(): string {
     type: "state",
     board: board.snapshot,
     cameras: cameras.list().map((c) => c.name),
+    watches: watches.forBoards(),
     serverNow: Date.now(),
   });
 }
@@ -176,6 +188,7 @@ function broadcast(): void {
 
 board.on("change", broadcast);
 cameras.onChange = broadcast;
+watches.on("change", broadcast);
 
 // Screens reconnect when these stop arriving, so a silently dead connection
 // can't leave a board showing old timers.
@@ -192,6 +205,8 @@ type Action =
   | { action: "adjustTimer"; timer: string; seconds: number }
   | { action: "dismissTimer"; timer: string }
   | { action: "cancelTimer"; timer: string }
+  | { action: "ackAlert"; alert: string }
+  | { action: "stopWatch"; watch: string }
   | { action: "pick"; path: string; title: string }
   | { action: "unpick" }
   | { action: "have"; kind: string; item: string; have: boolean };
@@ -220,6 +235,12 @@ function applyAction(a: Action): void {
       break;
     case "cancelTimer":
       board.cancelTimer(String(a.timer));
+      break;
+    case "ackAlert":
+      board.acknowledge(String(a.alert), "board");
+      break;
+    case "stopWatch":
+      watches.stop(String(a.watch), "board");
       break;
     case "pick":
       board.pick(String(a.path ?? ""), String(a.title ?? ""));
@@ -322,10 +343,12 @@ wss.on("connection", (ws, req) => {
 });
 
 new Alarms(board, notify).start();
+watches.run();
 
 http.listen(PORT, () => {
   console.log(`Sous listening on :${PORT}`);
   if (PUBLIC_URL) console.log(`Board: ${PUBLIC_URL}`);
   if (!recipes) console.log("RECIPES_REPO not set: recipe tools are disabled.");
   if (!notify) console.log("NOTIFY_URL not set: no phone pushes when a timer ends.");
+  if (!env.ANTHROPIC_API_KEY) console.log("ANTHROPIC_API_KEY not set: the camera watcher is off.");
 });
