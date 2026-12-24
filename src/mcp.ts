@@ -1,8 +1,10 @@
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer, type RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { Board } from "./board.js";
-import { formatDuration, watchAlertTitle } from "./board.js";
+import { formatDuration, ringingText, watchAlertTitle } from "./board.js";
 import type { Cameras } from "./cameras.js";
+import { clockTime, nextClockTime, ringsAt } from "./clock.js";
 import type { RecipeStore } from "./recipes.js";
 import { extractItems } from "./extract.js";
 import { describeWatch, type Watches } from "./watches.js";
@@ -12,7 +14,8 @@ const INSTRUCTIONS = `Sous gives you a shared kitchen board and camera "eyes" wh
 The board is a web page the user glances at with wet hands. It shows the current step large, the next two smaller, and timers pinned on top.
 - When a recipe is chosen, call show_recipe with short steps split into "prep" (mise en place) and "cook". Keep each step's text under about 60 characters and put the cue (time, heat, what to look for) in detail. Always include the full ingredient list (with amounts) and the tools needed (pans, trays, thermometer, etc.), so the user can gather everything before starting.
 - When the user says they finished something, call complete_step. Call get_board if you are unsure where they are; they may have ticked steps on the screen themselves.
-- Set timers with set_timer whenever a step has a duration, and tell the user out loud. Timers run on the server, so they keep going if this conversation drops.
+- Set timers with set_timer whenever a step has a duration, and tell the user out loud. Timers run on the server, so they keep going if this conversation drops. For a clock time ("ring at quarter to eight") pass at instead of a duration. Replies say when each timer rings and get_board starts with the current time, so you don't need to look the time up.
+- If something is ringing, every tool reply ends with "RINGING NOW, tell the user: ...". Tell the user straight away, before anything else. It stays until the alert is acknowledged.
 - When a timer ends, every open board rings and the user's phone gets a push until someone acknowledges it. After a break or reconnect, call get_board: it lists running timers and alerts that fired, and whether they were acknowledged. If one is not, tell the user. When they say they heard it ("got it", "I'm on it") or want it gone ("dismiss it", "close that"), call acknowledge_alert straight away, without asking which one. When it isn't done yet ("extend it", "another 5 minutes"), call adjust_timer, which also extends camera watches. Everything on the board can be cleared by voice: acknowledge_alert for anything ringing or popped up, cancel_timer, stop_watch, clear_board.
 - When the user asks you to look ("check Stove", "how does this look?"), call look and judge from the picture. For fine detail, look again with a region to zoom in at full resolution. If it is too dark, look again with light on. Pictures are taken on demand and not stored.
 - To keep an eye on something over time ("watch the onions", "check every minute for 5 minutes"), call start_watch instead of looking repeatedly. The server takes the photos, leaves a note on the board after every check, and rings when it is done or something looks wrong. It returns at once, so carry on talking. Call watch_status when the user asks how it is going, or after an alert.
@@ -75,18 +78,25 @@ export async function fillMissingItems(board: Board, recipes?: RecipeStore): Pro
   }
 }
 
-/** The timer or watch "extend it" means when none is named: the one ringing, else the only one. */
-function onlyClock(board: Board, watches: Watches): string {
-  const ringing = [...new Set(board.unacknowledged().map((a) => a.watchId ?? a.timerId ?? ""))].filter(Boolean);
+/**
+ * The timer or watch "extend it" means when none is named: the one ringing,
+ * else the only one. Without watches, only timers count.
+ */
+function onlyClock(board: Board, watches?: Watches): string {
+  const alerts = board.unacknowledged().filter((a) => watches || !a.watchId);
+  const ringing = [...new Set(alerts.map((a) => a.watchId ?? a.timerId ?? ""))].filter(Boolean);
   const now = Date.now();
   const running = [
     ...board.snapshot.timers.filter((t) => t.endsAt > now).map((t) => t.id),
-    ...watches.forBoards().filter((w) => w.status === "active").map((w) => w.id),
+    ...(watches?.forBoards() ?? []).filter((w) => w.status === "active").map((w) => w.id),
   ];
   const options = ringing.length ? ringing : running;
   if (options.length === 1) return options[0];
-  throw new Error(options.length ? `Which one? ${options.join(", ")} (see get_board).` : "No timer or watch is running or ringing.");
+  if (options.length) throw new Error(`Which one? ${options.join(", ")} (see get_board).`);
+  throw new Error(`No timer${watches ? " or watch" : ""} is running or ringing.`);
 }
+
+type ToolRun = (...args: unknown[]) => CallToolResult | Promise<CallToolResult>;
 
 export interface Deps {
   board: Board;
@@ -104,13 +114,23 @@ export function createMcpServer({ board, cameras, watches, recipes, publicUrl, c
   const server = new McpServer({ name: "sous", version: "0.1.0" }, { instructions: INSTRUCTIONS });
   const readOnly = { readOnlyHint: true, openWorldHint: false };
 
+  // Claude can't be told when something rings, so every reply says it.
+  // get_board already lists alerts.
+  const registerTool = server.registerTool.bind(server) as (name: string, config: object, run: ToolRun) => RegisteredTool;
+  server.registerTool = ((name: string, config: object, run: ToolRun) =>
+    registerTool(name, config, async (...args) => {
+      const result = await run(...args);
+      const ringing = name === "get_board" ? "" : ringingText(board.unacknowledged());
+      return ringing ? { ...result, content: [...result.content, ...text(ringing).content] } : result;
+    })) as typeof server.registerTool;
+
   // ---- Board -------------------------------------------------------------
 
   server.registerTool(
     "get_board",
     {
       title: "Get board",
-      description: "Show what is on the kitchen board: recipe, steps with ids and done state, current step, running timers with time left, camera watches, and alerts that fired with whether they were acknowledged.",
+      description: "Show the current time and what is on the kitchen board: recipe, steps with ids and done state, current step, running timers with time left and when they ring, camera watches, and alerts that fired with whether they were acknowledged.",
       annotations: readOnly,
     },
     async () => {
@@ -313,19 +333,27 @@ export function createMcpServer({ board, cameras, watches, recipes, publicUrl, c
     "set_timer",
     {
       title: "Set timer",
-      description: "Start a countdown on the board. It runs on the server. When it ends it rings on every open board and pushes to the user's phone until acknowledged.",
+      description: "Start a countdown on the board. It runs on the server. When it ends it rings on every open board and pushes to the user's phone until acknowledged. Give minutes and/or seconds, or at for a clock time. The reply says when it rings.",
       inputSchema: {
         label: z.string().describe('What it is for, e.g. "Pasta" or "Flip duck".'),
         minutes: z.number().min(0).default(0),
         seconds: z.number().min(0).default(0),
+        at: z
+          .string()
+          .optional()
+          .describe('Ring at this kitchen clock time instead of after a duration, 24-hour, e.g. "19:45". Means the next time the clock shows it.'),
       },
     },
-    async ({ label, minutes, seconds }) =>
+    async ({ label, minutes, seconds, at }) =>
       attempt(() => {
-        const total = minutes * 60 + seconds;
-        if (total < 1) throw new Error("A timer needs at least one second.");
-        const t = board.addTimer(label, total);
-        return text(`Timer ${t.id} "${t.label}" set for ${formatDuration(total)}.`);
+        const now = Date.now();
+        let total = minutes * 60 + seconds;
+        if (at && total) throw new Error("Give either at or a duration (minutes, seconds), not both.");
+        const endsAt = at ? nextClockTime(at, now) : undefined;
+        if (endsAt) total = (endsAt - now) / 1000;
+        else if (total < 1) throw new Error("A timer needs at least one second, or a clock time in at.");
+        const t = board.addTimer(label, total, endsAt);
+        return text(`Timer ${t.id} "${t.label}" set for ${formatDuration(total)}, ${ringsAt(t.endsAt)}.`);
       }),
   );
 
@@ -348,10 +376,10 @@ export function createMcpServer({ board, cameras, watches, recipes, publicUrl, c
         const watch = watches.match(target);
         if (watch && (watch.id === target.trim().toLowerCase() || !board.hasTimer(target))) {
           const w = watches.extend(watch.id, "claude", sec);
-          return text(`Watching ${w.camera} (${w.id}) for another ${formatDuration((w.endsAt - Date.now()) / 1000)}, every ${w.intervalSec}s.`);
+          return text(`Watching ${w.camera} (${w.id}) for another ${formatDuration((w.endsAt - Date.now()) / 1000)}, every ${w.intervalSec}s, until ${clockTime(w.endsAt)}.`);
         }
         const t = board.extendTimer(target, sec);
-        return text(`Timer "${t.label}" now has ${formatDuration((t.endsAt - Date.now()) / 1000)} left.`);
+        return text(`Timer "${t.label}" now has ${formatDuration((t.endsAt - Date.now()) / 1000)} left, ${ringsAt(t.endsAt)}.`);
       }),
   );
 
@@ -359,12 +387,12 @@ export function createMcpServer({ board, cameras, watches, recipes, publicUrl, c
     "cancel_timer",
     {
       title: "Cancel timer",
-      description: "Stop and remove a timer, including one that is ringing.",
-      inputSchema: { timer: z.string().describe("Timer id or label.") },
+      description: "Stop and remove a timer, including one that is ringing. Leave timer out for the one that is ringing, or the only one there is. Camera watches are stopped with stop_watch.",
+      inputSchema: { timer: z.string().optional().describe("Timer id or label.") },
     },
     async ({ timer }) =>
       attempt(() => {
-        const t = board.cancelTimer(timer);
+        const t = board.cancelTimer(timer ?? onlyClock(board));
         return text(`Cancelled timer "${t.label}".`);
       }),
   );
@@ -434,7 +462,7 @@ export function createMcpServer({ board, cameras, watches, recipes, publicUrl, c
         const frame = await cameras.capture(camera, region, light ?? false);
         const parts = [`From ${frame.camera}`];
         if (frame.lens) parts.push(`(${frame.lens})`);
-        parts.push(`at ${new Date(frame.capturedAt).toISOString()}: ${frame.width}x${frame.height}`);
+        parts.push(`at ${clockTime(frame.capturedAt)}: ${frame.width}x${frame.height}`);
         if (frame.source) parts.push(`from a ${frame.source}`);
         if (region) parts.push(`zoomed to x=${region.x} y=${region.y} w=${region.width} h=${region.height}`);
         return {

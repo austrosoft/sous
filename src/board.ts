@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { clockTime, ringsAt } from "./clock.js";
 import { Store } from "./store.js";
 
 export type Section = "prep" | "cook";
@@ -354,12 +355,13 @@ export class Board extends EventEmitter {
     return step;
   }
 
-  addTimer(label: string, durationSec: number): Timer {
+  /** Give endsAt as well when it has to ring at an exact clock time. */
+  addTimer(label: string, durationSec: number, endsAt = Date.now() + Math.round(durationSec) * 1000): Timer {
     const timer: Timer = {
       id: this.id("t"),
       label: label.trim() || "Timer",
       durationSec: Math.round(durationSec),
-      endsAt: Date.now() + Math.round(durationSec) * 1000,
+      endsAt,
     };
     this.state.timers.push(timer);
     this.commit();
@@ -529,7 +531,7 @@ export class Board extends EventEmitter {
 
   /** Plain-text summary for Claude. */
   describe(now = Date.now()): string {
-    const lines: string[] = [];
+    const lines: string[] = [`The time is ${clockTime(now)}.`];
     lines.push(this.state.title ? `Recipe: ${this.state.title}` : "No recipe on the board.");
     if (this.state.recipePath) lines.push(`File: ${this.state.recipePath}`);
     const current = this.currentStep();
@@ -567,7 +569,7 @@ export class Board extends EventEmitter {
       lines.push("", "Timers:");
       for (const t of this.state.timers) {
         const left = Math.round((t.endsAt - now) / 1000);
-        const status = left > 0 ? `${formatDuration(left)} left` : t.dismissed ? "finished" : "RINGING";
+        const status = left > 0 ? `${formatDuration(left)} left, ${ringsAt(t.endsAt, now)}` : t.dismissed ? "finished" : "RINGING";
         lines.push(`- ${t.id}: ${t.label}, ${status}`);
       }
     }
@@ -584,6 +586,17 @@ export class Board extends EventEmitter {
 export function watchAlertTitle(a: Alert): string {
   const what = { done: "done", warn: "needs you", ended: "watch finished", lost: "can't see" }[a.kind as WatchAlertKind];
   return `${a.label}: ${what}`;
+}
+
+/** What Claude has to pass on when something is ringing. Empty when nothing is. */
+export function ringingText(alerts: Alert[], now = Date.now()): string {
+  if (!alerts.length) return "";
+  const each = alerts.map((a) => {
+    const ago = `rang ${formatDuration((now - a.firedAt) / 1000)} ago`;
+    if (!a.watchId) return `${a.id} "${a.label}" (timer), ${ago}.`;
+    return `${a.id} "${watchAlertTitle(a)}" (camera watch ${a.watchId}), ${ago}. It saw: ${a.detail?.replace(/\.$/, "")}.`;
+  });
+  return `RINGING NOW, tell the user: ${each.join(" ")}`;
 }
 
 function describeAlert(a: Alert, now: number): string {

@@ -154,6 +154,45 @@ test("look asks the eye for a picture and returns it as an image", async () => {
   assert.match(after.body.result.content[0].text, /No cameras/);
 });
 
+test("every reply says what is ringing until it is acknowledged", async () => {
+  const texts = (r: any) => r.body.result.content.filter((c: any) => c.type === "text").map((c: any) => c.text).join("\n");
+  const set = await call("set_timer", { label: "Flip smelts", seconds: 1 });
+  assert.match(texts(set), /set for 1s, rings at \d\d:\d\d\./);
+  assert.doesNotMatch(texts(set), /RINGING/);
+  await new Promise((r) => setTimeout(r, 1500));
+
+  const eye = await connect();
+  await eye.next("state");
+  eye.ws.send(JSON.stringify({ type: "becomeEye", name: "Stove" }));
+  await eye.next("eye");
+  eye.next("capture").then((m) =>
+    eye.ws.send(JSON.stringify({ type: "frame", reqId: m.reqId, data: "data:image/jpeg;base64,/9j/AAAA", width: 4, height: 3 })),
+  );
+  const look = await call("look");
+  assert.equal(look.body.result.content[0].type, "image");
+  assert.match(texts(look), /RINGING NOW, tell the user: a\d+ "Flip smelts" \(timer\), rang \ds ago\./);
+  eye.ws.close();
+
+  assert.match(texts(await call("complete_step", { step: "nope" })), /No step[^]*RINGING NOW/);
+  assert.doesNotMatch(texts(await call("get_board")), /RINGING NOW, tell/);
+  assert.match(texts(await call("get_board")), /^The time is \d\d:\d\d\./);
+  assert.doesNotMatch(texts(await call("acknowledge_alert")), /RINGING/);
+  assert.doesNotMatch(texts(await call("list_cameras")), /RINGING/);
+});
+
+test("set_timer takes a clock time or a duration, and cancel_timer needs no name for the only timer", async () => {
+  const both = await call("set_timer", { label: "Barszcz", at: "19:45", minutes: 5 });
+  assert.equal(both.body.result.isError, true);
+  assert.equal((await call("set_timer", { label: "Barszcz", at: "25:00" })).body.result.isError, true);
+  await call("cancel_timer", { timer: "Onion" });
+  const none = await call("cancel_timer");
+  assert.match(none.body.result.content[0].text, /No timer is running/);
+  const at = await call("set_timer", { label: "Barszcz", at: "19:45" });
+  assert.match(at.body.result.content[0].text, /rings at 19:45\./);
+  assert.match((await call("adjust_timer", { minutes: 1 })).body.result.content[0].text, /left, rings at 19:46\./);
+  assert.match((await call("cancel_timer")).body.result.content[0].text, /Cancelled timer "Barszcz"/);
+});
+
 // Keep last: it locks this address out.
 test("too many wrong keys lock the address out, even for the right key", async () => {
   for (let i = 0; i < 10; i++) await call("get_board", {}, `wrong-${i}-0123456789abcdef`);
