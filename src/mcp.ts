@@ -1,10 +1,11 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Board } from "./board.js";
-import { formatDuration } from "./board.js";
+import { formatDuration, watchAlertTitle } from "./board.js";
 import type { Cameras } from "./cameras.js";
 import type { RecipeStore } from "./recipes.js";
 import { extractItems } from "./extract.js";
+import { describeWatch, type Watches } from "./watches.js";
 
 const INSTRUCTIONS = `Sous gives you a shared kitchen board and camera "eyes" while the user cooks.
 
@@ -14,6 +15,7 @@ The board is a web page the user glances at with wet hands. It shows the current
 - Set timers with set_timer whenever a step has a duration, and tell the user out loud. Timers run on the server, so they keep going if this conversation drops.
 - When a timer ends, every open board rings and the user's phone gets a push until someone acknowledges it. After a break or reconnect, call get_board: it lists running timers and alerts that fired, and whether they were acknowledged. If one is not, tell the user. When they say they heard it ("got it", "I'm on it"), call acknowledge_alert.
 - When the user asks you to look ("check Stove", "how does this look?"), call look and judge from the picture. For fine detail, look again with a region to zoom in at full resolution. If it is too dark, look again with light on. Pictures are taken on demand and not stored.
+- To keep an eye on something over time ("watch the onions", "check every minute for 5 minutes"), call start_watch instead of looking repeatedly. The server takes the photos, leaves a note on the board after every check, and rings when it is done or something looks wrong. It returns at once, so carry on talking. Call watch_status when the user asks how it is going, or after an alert.
 - The board has an animated sous chef called Sous, with a speech bubble. Sous reacts automatically when steps are ticked, added or timers ring. Use say to have Sous show a short, friendly line worth showing (a tip, encouragement, what to watch for), not to repeat the step. Lines are shown as Sous speaking, so write them in Sous's voice.
 - Recipes live in a git repo. Use list_recipes and get_recipe to load them. The user can also browse recipes on the board and tap "Cook this": get_board then shows a "Picked to cook next" recipe. When they say something like "I picked a recipe, let's cook", call get_board, read the picked recipe and call show_recipe with its path. Save new or changed recipes as drafts with save_recipe (they go to the work-in-progress folder) and only promote_recipe when the user is happy with it.`;
 
@@ -28,6 +30,12 @@ const itemInput = z.object({
   group: z.string().optional().describe("Optional heading when a recipe has parts, e.g. 'Steak', 'Salad'."),
 });
 
+const regionInput = z.object({
+  x: z.number().min(0).max(1).describe("Left edge, as a fraction of the frame width (0 = left)."),
+  y: z.number().min(0).max(1).describe("Top edge, as a fraction of the frame height (0 = top)."),
+  width: z.number().gt(0).max(1).describe("Width, as a fraction of the frame width."),
+  height: z.number().gt(0).max(1).describe("Height, as a fraction of the frame height."),
+});
 
 function text(t: string) {
   return { content: [{ type: "text" as const, text: t }] };
@@ -70,13 +78,14 @@ export async function fillMissingItems(board: Board, recipes?: RecipeStore): Pro
 export interface Deps {
   board: Board;
   cameras: Cameras;
+  watches: Watches;
   recipes?: RecipeStore;
   publicUrl?: string;
   /** Whether timer alerts are also pushed to a phone. */
   pushEnabled?: boolean;
 }
 
-export function createMcpServer({ board, cameras, recipes, publicUrl, pushEnabled }: Deps): McpServer {
+export function createMcpServer({ board, cameras, watches, recipes, publicUrl, pushEnabled }: Deps): McpServer {
   const server = new McpServer({ name: "sous", version: "0.1.0" }, { instructions: INSTRUCTIONS });
   const readOnly = { readOnlyHint: true, openWorldHint: false };
 
@@ -86,13 +95,15 @@ export function createMcpServer({ board, cameras, recipes, publicUrl, pushEnable
     "get_board",
     {
       title: "Get board",
-      description: "Show what is on the kitchen board: recipe, steps with ids and done state, current step, running timers with time left, and timer alerts that fired with whether they were acknowledged.",
+      description: "Show what is on the kitchen board: recipe, steps with ids and done state, current step, running timers with time left, camera watches, and alerts that fired with whether they were acknowledged.",
       annotations: readOnly,
     },
     async () => {
       await fillMissingItems(board, recipes);
       const push = pushEnabled ? "" : "\n\nPhone push is off (NOTIFY_URL is not set): alerts only ring on open boards.";
-      return text(board.describe() + push + (publicUrl ? `\n\nBoard page: ${publicUrl}` : ""));
+      const active = watches.current().filter((w) => w.status === "active");
+      const watching = active.length ? `\n\nCamera watches:\n${active.map((w) => describeWatch(w)).join("\n\n")}` : "";
+      return text(board.describe() + watching + push + (publicUrl ? `\n\nBoard page: ${publicUrl}` : ""));
     },
   );
 
@@ -320,15 +331,15 @@ export function createMcpServer({ board, cameras, recipes, publicUrl, pushEnable
     {
       title: "Acknowledge alert",
       description:
-        "Stop a ringing timer alert on every board and cancel the repeat phone push. Only call it once the user has clearly heard it.",
+        "Stop a ringing alert (timer or camera watch) on every board and cancel the repeat phone push. Only call it once the user has clearly heard it.",
       inputSchema: {
-        alert: z.string().default("all").describe('Alert id like "a3", the timer\'s label, or "all".'),
+        alert: z.string().default("all").describe('Alert id like "a3", the timer\'s label, the watch id, or "all".'),
       },
     },
     async ({ alert }) =>
       attempt(() => {
         const done = board.acknowledge(alert, "claude");
-        return text(done.length ? `Acknowledged: ${done.map((a) => a.label).join(", ")}.` : "Nothing is ringing.");
+        return text(done.length ? `Acknowledged: ${done.map((a) => (a.watchId ? watchAlertTitle(a) : a.label)).join(", ")}.` : "Nothing is ringing.");
       }),
   );
 
@@ -360,13 +371,7 @@ export function createMcpServer({ board, cameras, recipes, publicUrl, pushEnable
         "the overview. Pictures are not stored.",
       inputSchema: {
         camera: z.string().optional().describe("Camera name, e.g. Stove. Optional when only one is connected."),
-        region: z
-          .object({
-            x: z.number().min(0).max(1).describe("Left edge, as a fraction of the frame width (0 = left)."),
-            y: z.number().min(0).max(1).describe("Top edge, as a fraction of the frame height (0 = top)."),
-            width: z.number().gt(0).max(1).describe("Width, as a fraction of the frame width."),
-            height: z.number().gt(0).max(1).describe("Height, as a fraction of the frame height."),
-          })
+        region: regionInput
           .optional()
           .describe("Zoom into this part of the frame. Omit for the whole view."),
         light: z
@@ -397,6 +402,92 @@ export function createMcpServer({ board, cameras, recipes, publicUrl, pushEnable
         return fail(err);
       }
     },
+  );
+
+  // ---- Watches -----------------------------------------------------------
+
+  server.registerTool(
+    "start_watch",
+    {
+      title: "Watch with a camera",
+      description:
+        "Have the server watch something through a camera and return at once with a watch_id. At every interval it takes " +
+        "a photo, compares it with the first and previous ones, and leaves a note on the board. It rings on every board " +
+        "and pushes to the phone when done_when is met (which ends the watch), when warn_when is seen, when it can't see " +
+        "any more, or when max_minutes runs out. Take one look first to check the view, and use region to frame the pan.",
+      inputSchema: {
+        camera: z.string().optional().describe("Camera name, e.g. Stove. Optional when only one is connected."),
+        brief: z.string().min(1).max(500).describe("What it is and how it is cooking, e.g. 'Sliced onions in butter, steel pan, medium heat'."),
+        done_when: z.string().min(1).max(500).describe("What done looks like, visibly, e.g. 'evenly deep golden brown and collapsed'."),
+        warn_when: z.string().min(1).max(500).describe("What trouble looks like, e.g. 'black edges, smoke, or a dry pan'."),
+        interval_seconds: z.number().min(20).max(1800).default(60),
+        start_after_minutes: z.number().min(0).max(240).default(0).describe("Wait this long before the first check."),
+        max_minutes: z.number().min(1).max(240).describe("Stop after this long, counted from the first check."),
+        region: regionInput.optional().describe("Only watch this part of the frame."),
+        light: z.boolean().optional().describe("Light each shot with the torch or flash. Only if the view is too dark."),
+      },
+    },
+    async (a) =>
+      attempt(() => {
+        const w = watches.start({
+          camera: a.camera,
+          brief: a.brief,
+          doneWhen: a.done_when,
+          warnWhen: a.warn_when,
+          intervalSec: a.interval_seconds,
+          startAfterSec: a.start_after_minutes * 60,
+          maxSec: a.max_minutes * 60,
+          region: a.region,
+          light: a.light ?? false,
+        });
+        const first = a.start_after_minutes ? `First check in ${formatDuration(a.start_after_minutes * 60)}` : "First check now";
+        return text(
+          `watch_id: ${w.id}. Watching ${w.camera}. ${first}, then every ${formatDuration(w.intervalSec)} for up to ${formatDuration(a.max_minutes * 60)}.`,
+        );
+      }),
+  );
+
+  server.registerTool(
+    "watch_status",
+    {
+      title: "Watch status",
+      description:
+        "Latest verdict, history and latest photo of a camera watch. Without watch_id: every running watch, or the last one if none is running. Judge the photo yourself too.",
+      inputSchema: { watch_id: z.string().optional().describe('e.g. "w2"') },
+      annotations: readOnly,
+    },
+    async ({ watch_id }) => {
+      try {
+        const list = watch_id ? [watches.get(watch_id)] : watches.current();
+        if (!list.length) return text("Nothing has been watched yet. Use start_watch.");
+        const content: ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[] = [];
+        for (const w of list) {
+          const photo = watches.latestPhoto(w.id);
+          if (photo) content.push({ type: "image", data: photo.data, mimeType: photo.mimeType });
+          const taken = photo
+            ? `Photo taken ${formatDuration((Date.now() - photo.capturedAt) / 1000)} ago.`
+            : "No photo available (none taken yet, or the server restarted).";
+          content.push({ type: "text", text: `${describeWatch(w)}\n${taken}` });
+        }
+        return { content };
+      } catch (err) {
+        return fail(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    "stop_watch",
+    {
+      title: "Stop watch",
+      description: "Stop a camera watch and silence anything it has ringing.",
+      inputSchema: { watch_id: z.string() },
+    },
+    async ({ watch_id }) =>
+      attempt(() => {
+        const w = watches.stop(watch_id, "claude");
+        return text(`Stopped ${w.id} on ${w.camera} (checks done: ${w.notes.length}).`);
+      }),
   );
 
   // ---- Recipes -----------------------------------------------------------

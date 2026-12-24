@@ -1,11 +1,20 @@
-import type { Board } from "./board.js";
-import type { Notifier } from "./notify.js";
+import { type Alert, type Board, watchAlertTitle } from "./board.js";
+import type { Notifier, Push } from "./notify.js";
+
+function message(a: Alert): Push {
+  const first = { done: "Sous: it's done", warn: "Sous: look at the stove", ended: "Sous: watch finished", lost: "Sous: camera problem" };
+  const what = a.watchId ? `${watchAlertTitle(a)}. ${a.detail?.replace(/\.$/, "")}.` : `Time's up: ${a.label}.`;
+  return {
+    title: a.pushes > 0 ? "Sous: still ringing" : (first[a.kind as keyof typeof first] ?? "Sous: timer done"),
+    body: `${what} Tap "Got it" on the board or tell Claude.`,
+  };
+}
 
 export const REPEAT_PUSH_MS = 60_000;
 
 /**
- * Watches the board's timers. When one ends it raises an alert, pushes to the
- * phone, and pushes once more if nobody has acknowledged it a minute later.
+ * Watches the board's timers. When one ends it raises an alert. Every alert,
+ * from a timer or a camera watch, is pushed to the phone, and once more if nobody has acknowledged it a minute later.
  * All state is on the board (and saved), so a restart picks up where it was.
  */
 export class Alarms {
@@ -32,20 +41,17 @@ export class Alarms {
     if (!this.notify) return;
     for (const a of this.board.unacknowledged()) {
       const due = a.pushes === 0 || (a.pushes === 1 && now - (a.pushedAt ?? a.firedAt) >= this.repeatMs);
-      if (due && !this.sending.has(a.id)) void this.push(a.id, a.label, a.pushes > 0);
+      if (due && !this.sending.has(a.id)) void this.push(a);
     }
   }
 
-  private async push(id: string, label: string, again: boolean): Promise<void> {
-    this.sending.add(id);
+  private async push(alert: Alert): Promise<void> {
+    this.sending.add(alert.id);
     try {
-      const ok = await this.notify!({
-        title: again ? "Sous: still ringing" : "Sous: timer done",
-        body: `Time's up: ${label}. Tap "Got it" on the board or tell Claude.`,
-      });
-      this.board.recordPush(id, ok);
+      const ok = await this.notify!(message(alert));
+      this.board.recordPush(alert.id, ok);
     } finally {
-      this.sending.delete(id);
+      this.sending.delete(alert.id);
     }
   }
 }

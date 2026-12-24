@@ -18,7 +18,7 @@ let eye = null; // { stream, name, deviceId, label, photo }
 let editingTimer = null;
 let lastHeard = 0; // when the server last sent anything
 let resendAcks = false; // set on (re)connect
-/** "Got it" taps the server hasn't confirmed yet, as "timerId@endsAt". Silences this screen even offline. */
+/** "Got it" taps the server hasn't confirmed yet, as "timerId@endsAt" or an alert id. Silences this screen even offline. */
 const gotItTaps = new Set();
 
 // ---------------------------------------------------------------------------
@@ -139,6 +139,7 @@ function handle(msg) {
       const prev = state;
       state = msg.board;
       state.cameras = msg.cameras;
+      state.watches = msg.watches ?? [];
       clockSkew = msg.serverNow - Date.now();
       if (!eye && $("recipes").hidden) showScreen("board");
       syncGotIt();
@@ -152,7 +153,7 @@ function handle(msg) {
       break;
     }
     case "capture":
-      captureFrame(msg.reqId, msg.region, msg.light === true);
+      captureFrame(msg.reqId, msg.region, msg.light === true, msg.small === true);
       break;
     case "eye":
       if (eye) {
@@ -255,6 +256,7 @@ function render() {
 
   fitCurrent();
   if (!$("steps-sheet").hidden) renderStepsList();
+  if (!$("watch-sheet").hidden) renderWatchSheet();
   renderTimers();
 }
 
@@ -431,12 +433,40 @@ function ringingTimers() {
 
 const tapKey = (t) => `${t.id}@${t.endsAt}`;
 
-function gotIt(id) {
-  const t = state?.timers.find((x) => x.id === id);
-  if (!t) return;
-  gotItTaps.add(tapKey(t));
+const WATCH_TITLE = { done: "it's done", warn: "take a look", ended: "watch finished", lost: "can't see" };
+
+/** Everything ringing right now: ended timers and camera watch alerts. */
+function ringing() {
+  if (!state) return [];
+  const timers = ringingTimers().map((t) => ({
+    key: tapKey(t),
+    kind: "timer",
+    title: t.label,
+    detail: "",
+    when: "Time's up",
+    at: t.endsAt,
+    ack: () => act("dismissTimer", { timer: t.id }),
+  }));
+  const alerts = (state.alerts ?? [])
+    .filter((a) => !gotItTaps.has(a.id))
+    .map((a) => ({
+      key: a.id,
+      kind: a.kind,
+      title: `${a.label}: ${WATCH_TITLE[a.kind] ?? a.kind}`,
+      detail: a.detail ?? "",
+      when: "Seen",
+      at: a.firedAt,
+      ack: () => act("ackAlert", { alert: a.id }),
+    }));
+  return [...timers, ...alerts];
+}
+
+function gotIt(key) {
+  const item = ringing().find((x) => x.key === key);
+  if (!item) return;
+  gotItTaps.add(key);
   // Offline, it goes out on the next connection.
-  if (ws?.readyState === WebSocket.OPEN) act("dismissTimer", { timer: id });
+  if (ws?.readyState === WebSocket.OPEN) item.ack();
   renderTimers();
 }
 
@@ -444,7 +474,9 @@ function gotIt(id) {
 function syncGotIt() {
   for (const k of gotItTaps) {
     const t = state.timers.find((x) => tapKey(x) === k);
-    if (!t || t.dismissed) gotItTaps.delete(k);
+    const a = (state.alerts ?? []).find((x) => x.id === k);
+    if (!a && (!t || t.dismissed)) gotItTaps.delete(k);
+    else if (resendAcks && a) act("ackAlert", { alert: a.id });
     else if (resendAcks) act("dismissTimer", { timer: t.id });
   }
   resendAcks = false;
@@ -485,17 +517,18 @@ function renderTimers() {
     keep.add(t.id);
   }
   for (const [id, el] of existing) if (!keep.has(id)) el.remove();
+  renderWatches();
   updateAlarm();
   renderAlarm();
   chefWatchAlarms();
-  document.body.classList.toggle("alarming", ringingTimers().length > 0);
+  document.body.classList.toggle("alarming", ringing().some((x) => x.kind !== "done"));
 }
 
 function onTimerTap(id) {
   const t = state?.timers.find((x) => x.id === id);
   if (!t) return;
   if (t.endsAt <= serverNow()) {
-    gotIt(id);
+    gotIt(tapKey(t));
     return;
   }
   editingTimer = id;
@@ -505,35 +538,113 @@ function onTimerTap(id) {
 
 setInterval(renderTimers, 250);
 
+// ---- Camera watches: the latest note from each, on the board ----
+
+const VERDICT_ICON = { keep_watching: "👁", warn: "⚠️", done: "✅", unclear: "❔", failed: "📵" };
+const seenNotes = new Map();
+
+function watchTiming(w) {
+  const now = serverNow();
+  if (w.status === "stopped") return "stopped";
+  if (w.status !== "active") return w.status === "done" ? "done" : "time's up";
+  if (now < w.startsAt) return `starts in ${fmt((w.startsAt - now) / 1000)}`;
+  return now >= w.nextAt ? "looking…" : `next look ${fmt((w.nextAt - now) / 1000)}`;
+}
+
+const clock = (at) => new Date(at - clockSkew).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+function renderWatches() {
+  const wrap = $("watches");
+  const rows = new Map([...wrap.children].map((el) => [el.dataset.id, el]));
+  for (const w of state.watches ?? []) {
+    let el = rows.get(w.id);
+    if (!el) {
+      el = document.createElement("button");
+      el.type = "button";
+      el.dataset.id = w.id;
+      el.innerHTML =
+        '<span class="w-icon"></span><span class="w-body"><span class="w-head"></span><span class="w-note"></span></span><span class="w-next"></span>';
+      el.addEventListener("click", () => {
+        openWatch = el.dataset.id;
+        openSheet("watch-sheet");
+      });
+      wrap.append(el);
+    }
+    const note = w.notes.at(-1);
+    el.className = `watch ${w.status} ${note?.verdict ?? ""}`;
+    el.querySelector(".w-icon").textContent = VERDICT_ICON[note?.verdict] ?? "👁";
+    el.querySelector(".w-head").textContent = note ? `${w.camera} · ${clock(note.at)} · look ${w.notes.length}` : w.camera;
+    el.querySelector(".w-note").textContent = note?.text ?? w.brief;
+    el.querySelector(".w-next").textContent = watchTiming(w);
+    // A new note pops, so you notice it without a sound.
+    if (seenNotes.has(w.id) && seenNotes.get(w.id) !== w.notes.length) {
+      el.animate?.(
+        [{ transform: "scale(1)" }, { transform: "scale(1.025)", boxShadow: "0 0 0 3px #ffb547" }, { transform: "scale(1)" }],
+        { duration: 1200, easing: "ease-out" },
+      );
+    }
+    seenNotes.set(w.id, w.notes.length);
+    rows.delete(w.id);
+  }
+  for (const el of rows.values()) el.remove();
+}
+
+let openWatch = null;
+
+function renderWatchSheet() {
+  const w = state?.watches?.find((x) => x.id === openWatch);
+  if (!w) return closeSheets();
+  $("watch-title").textContent = `${w.camera}: ${w.brief}`;
+  $("watch-goal").textContent = `Done when: ${w.doneWhen}. Warn when: ${w.warnWhen}.`;
+  $("watch-stop").hidden = w.status !== "active";
+  $("watch-notes").replaceChildren(
+    ...[...w.notes].reverse().map((n) => {
+      const li = document.createElement("li");
+      li.className = n.verdict;
+      const at = document.createElement("span");
+      at.className = "wn-at";
+      at.textContent = `${VERDICT_ICON[n.verdict] ?? ""} ${clock(n.at)}`;
+      const text = document.createElement("span");
+      text.textContent = n.text;
+      li.append(at, text);
+      return li;
+    }),
+  );
+  if (!w.notes.length) $("watch-notes").textContent = "No looks yet.";
+}
+
 // ---- Alarm card: covers whatever is on screen until someone taps "Got it" ----
 
 function renderAlarm() {
-  const ringing = eye ? [] : ringingTimers();
+  const items = eye ? [] : ringing();
   const list = $("alarm-list");
-  const rows = new Map([...list.children].map((el) => [el.dataset.id, el]));
-  for (const t of ringing) {
-    let row = rows.get(t.id);
+  const rows = new Map([...list.children].map((el) => [el.dataset.key, el]));
+  for (const x of items) {
+    let row = rows.get(x.key);
     if (!row) {
       row = document.createElement("div");
-      row.className = "alarm-row";
-      row.dataset.id = t.id;
+      row.className = `alarm-row${x.kind === "done" ? " good" : ""}`;
+      row.dataset.key = x.key;
       row.innerHTML =
-        '<div class="alarm-label"></div><div class="alarm-ago"></div><button type="button" class="btn alarm-got">Got it</button>';
-      row.querySelector("button").addEventListener("click", () => gotIt(row.dataset.id));
+        '<div class="alarm-label"></div><div class="alarm-detail"></div><div class="alarm-ago"></div><button type="button" class="btn alarm-got">Got it</button>';
+      row.querySelector("button").addEventListener("click", () => gotIt(row.dataset.key));
       list.append(row);
     }
-    row.querySelector(".alarm-label").textContent = t.label;
-    row.querySelector(".alarm-ago").textContent = `Time's up · ${fmt(Math.floor((serverNow() - t.endsAt) / 1000))} ago`;
-    rows.delete(t.id);
+    row.querySelector(".alarm-label").textContent = x.title;
+    row.querySelector(".alarm-detail").textContent = x.detail;
+    row.querySelector(".alarm-ago").textContent = `${x.when} · ${fmt(Math.floor((serverNow() - x.at) / 1000))} ago`;
+    rows.delete(x.key);
   }
   for (const el of rows.values()) el.remove();
-  $("alarm").hidden = !ringing.length;
+  $("alarm").hidden = !items.length;
+  $("alarm").classList.toggle("good", items.length > 0 && items.every((x) => x.kind === "done"));
 }
 
 // ---- Alarm sound (Web Audio). Browsers keep it off until the page is tapped. ----
 
 let audio;
 let alarmLoop;
+let alarmSound = null; // "alarm", "bing" or null
 
 const soundOn = () => audio?.state === "running";
 
@@ -593,7 +704,23 @@ function beep(at, freq) {
   osc.stop(at + 0.2);
 }
 
-function chime() {
+/** Good news from a camera watch: a soft two-note "bing bing", nothing like the alarm. */
+function bing(at, freq) {
+  for (const [mult, level] of [[1, 0.7], [2.76, 0.18]]) {
+    const osc = audio.createOscillator();
+    const gain = audio.createGain();
+    osc.type = "sine";
+    osc.frequency.value = freq * mult;
+    gain.gain.setValueAtTime(0.0001, at);
+    gain.gain.exponentialRampToValueAtTime(level, at + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.9);
+    osc.connect(gain).connect(audio.destination);
+    osc.start(at);
+    osc.stop(at + 0.95);
+  }
+}
+
+function chime(good = false) {
   if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
   if (!audio) return;
   if (!soundOn()) {
@@ -602,19 +729,27 @@ function chime() {
   }
   audioMode("playback");
   const t = audio.currentTime + 0.05;
-  [0, 0.25, 0.5].forEach((d) => beep(t + d, 1320));
+  if (good) {
+    bing(t, 784);
+    bing(t + 0.35, 1047);
+  } else [0, 0.25, 0.5].forEach((d) => beep(t + d, 1320));
 }
 
 function updateAlarm() {
-  const ringing = ringingTimers().length > 0 && !eye;
-  if (ringing && !alarmLoop) {
-    chime();
-    alarmLoop = setInterval(chime, 1500);
-  } else if (!ringing && alarmLoop) {
-    clearInterval(alarmLoop);
-    alarmLoop = null;
+  const items = eye ? [] : ringing();
+  // Trouble or a timer always wins over good news.
+  const sound = !items.length ? null : items.every((x) => x.kind === "done") ? "bing" : "alarm";
+  if (sound === alarmSound) return;
+  alarmSound = sound;
+  clearInterval(alarmLoop);
+  alarmLoop = null;
+  if (!sound) {
     audioMode("ambient");
+    return;
   }
+  const play = () => chime(sound === "bing");
+  play();
+  alarmLoop = setInterval(play, sound === "bing" ? 3000 : 1500);
 }
 
 // Any tap turns sound on and keeps the screen awake. The sound buttons do it
@@ -676,7 +811,7 @@ function setMood(mood, ms = 0) {
   const chef = $("chef");
   for (const m of MOODS) chef.classList.toggle(m, m === mood);
   clearTimeout(moodTimer);
-  if (ms) moodTimer = setTimeout(() => setMood(ringingTimers().length ? "alarm" : "idle"), ms);
+  if (ms) moodTimer = setTimeout(() => setMood(ringing().some((x) => x.kind !== "done") ? "alarm" : "idle"), ms);
 }
 
 /** Type text into an element character by character. */
@@ -743,7 +878,7 @@ function chefReact(prev, next) {
     else if (!steps.length) say("Hi, I'm Sous! Ask Claude for a recipe and I'll write it up here.", { mood: "happy" });
     else if (current) say(`Hey, it's Sous. We're on: ${current.text}`);
     else say("All done. Enjoy your meal!", { mood: "happy" });
-    for (const t of ringingTimers()) ringingSeen.add(t.id);
+    for (const x of ringing()) ringingSeen.add(x.key);
     return;
   }
 
@@ -834,20 +969,22 @@ function markNew(added) {
 }
 
 function chefWatchAlarms() {
-  const ringing = ringingTimers();
-  const fresh = ringing.filter((t) => !ringingSeen.has(t.id));
-  const stopped = [...ringingSeen].filter((id) => !ringing.some((t) => t.id === id));
-  ringingSeen = new Set(ringing.map((t) => t.id));
+  const items = ringing();
+  const fresh = items.filter((x) => !ringingSeen.has(x.key));
+  const stopped = [...ringingSeen].filter((key) => !items.some((x) => x.key === key));
+  ringingSeen = new Set(items.map((x) => x.key));
   if (fresh.length) {
-    say(`${fresh[0].label} is done! Tap “Got it” to stop the alarm.`, { mood: "alarm", alarm: true });
-  } else if (stopped.length && ringing.length) {
+    const x = fresh[0];
+    if (x.kind === "done") say(x.detail || x.title, { mood: "happy", ms: 6000 });
+    else say(x.kind === "timer" ? `${x.title} is done! Tap “Got it” to stop the alarm.` : `${x.title}! ${x.detail}`, { mood: "alarm", alarm: true });
+  } else if (stopped.length && items.length) {
     // One alarm stopped, another still ringing: talk about that one instead.
-    say(`${ringing[0].label} is still going off!`, { mood: "alarm", alarm: true });
-  } else if (stopped.length || (!ringing.length && $("chef").classList.contains("alarm"))) {
-    // The alarm was stopped (here or on another screen): don't leave "tap to stop" up.
+    say(`${items[0].title} is still going off!`, { mood: "alarm", alarm: true });
+  } else if (stopped.length || (!items.length && $("chef").classList.contains("alarm"))) {
+    // The alarm was stopped (here or on another screen).
     $("bubble").classList.remove("alarm");
     const current = orderedSteps().find((s) => !s.done);
-    say(current ? `Timer off. Back to: ${current.text}` : "Timer off. 👍");
+    say(current ? `Alarm off. Back to: ${current.text}` : "Alarm off. 👍");
   }
 }
 
@@ -864,6 +1001,7 @@ function openSheet(id) {
     renderStepsList();
     $("steps-sheet").scrollTop = 0;
   }
+  if (id === "watch-sheet") renderWatchSheet();
   if (id === "eye-sheet") {
     const cams = state?.cameras ?? [];
     $("eye-cams").textContent = cams.length ? `Already connected: ${cams.join(", ")}` : "";
@@ -912,6 +1050,10 @@ for (const b of document.querySelectorAll("[data-adj]")) {
     if (editingTimer) act("adjustTimer", { timer: editingTimer, seconds: Number(b.dataset.adj) });
   });
 }
+$("watch-stop").addEventListener("click", () => {
+  if (openWatch) act("stopWatch", { watch: openWatch });
+  closeSheets();
+});
 $("timer-cancel").addEventListener("click", () => {
   if (editingTimer) act("cancelTimer", { timer: editingTimer });
   closeSheets();
@@ -1080,7 +1222,7 @@ function clamp01(n) {
   return Math.min(1, Math.max(0, Number(n) || 0));
 }
 
-async function captureFrame(reqId, region, wantLight) {
+async function captureFrame(reqId, region, wantLight, wantSmall) {
   if (!eye) {
     send({ type: "frame", reqId, error: "camera not ready" });
     return;
@@ -1120,8 +1262,9 @@ async function captureFrame(reqId, region, wantLight) {
     ctx.drawImage(still.image, sx, sy, sw, sh, 0, 0, w, h);
     still.image.close?.();
     const data = canvas.toDataURL("image/jpeg", 0.92);
+    const small = wantSmall ? smallCopy(canvas) : undefined;
     const lit = light ? ` with the ${light}` : unlit ? " (no flash or torch on this camera)" : "";
-    send({ type: "frame", reqId, data, width: w, height: h, source: `${still.source} ${fullW}x${fullH}${lit}`, lens: eye.label });
+    send({ type: "frame", reqId, data, small, width: w, height: h, source: `${still.source} ${fullW}x${fullH}${lit}`, lens: eye.label });
     $("eye-quality").textContent = `${eye.label || "Camera"} · ${still.source === "photo" ? "Photo" : "Video frame"} ${fullW}×${fullH}`;
     $("eye-status").textContent = `Claude looked at ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
   } catch (err) {
@@ -1129,6 +1272,18 @@ async function captureFrame(reqId, region, wantLight) {
   } finally {
     setTimeout(() => flash.classList.remove("on"), 400);
   }
+}
+
+/** Reduced copy a camera watch keeps to compare later photos with. */
+function smallCopy(canvas) {
+  const s = Math.min(1, 1024 / Math.max(canvas.width, canvas.height));
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(canvas.width * s));
+  c.height = Math.max(1, Math.round(canvas.height * s));
+  const ctx = c.getContext("2d");
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(canvas, 0, 0, c.width, c.height);
+  return c.toDataURL("image/jpeg", 0.88);
 }
 
 /** Cycle through the device's cameras (wide, ultra wide, telephoto, front…). */
