@@ -1276,6 +1276,66 @@ async function lightUp() {
   return eye.photo?.flash ? "flash" : "";
 }
 
+/**
+ * An iPad can hand over photos turned on their side, while its video is
+ * upright. So compare the photo with the video and turn it to match.
+ */
+function upright(image, video) {
+  const still = { image, source: "photo", width: image.width, height: image.height };
+  if (!video.videoWidth) return still;
+  const target = thumbnail(video, video.videoWidth, video.videoHeight, 0, video.videoWidth / video.videoHeight);
+  const scores = [0, 1, 2, 3].map((turns) =>
+    similarity(target, thumbnail(image, image.width, image.height, turns, video.videoWidth / video.videoHeight)),
+  );
+  const sideways = image.width !== image.height && image.width > image.height !== video.videoWidth > video.videoHeight;
+  let turns = 0;
+  if (sideways) {
+    // Too alike to tell (a blank wall)? Go with what the last clear picture needed.
+    turns = Math.abs(scores[1] - scores[3]) < 0.05 && eye.turns ? eye.turns : scores[1] >= scores[3] ? 1 : 3;
+  } else if (scores[2] > scores[0] + 0.3) turns = 2;
+  if (sideways) eye.turns = turns;
+  if (!turns) return still;
+  const canvas = document.createElement("canvas");
+  canvas.width = turns % 2 ? image.height : image.width;
+  canvas.height = turns % 2 ? image.width : image.height;
+  drawTurned(canvas.getContext("2d"), image, image.width, image.height, turns, canvas.width, canvas.height);
+  image.close();
+  return { image: canvas, source: `photo turned ${turns * 90}°`, width: canvas.width, height: canvas.height };
+}
+
+/** Draw a picture turned clockwise by quarter turns, filling w x h (cropping what doesn't fit). */
+function drawTurned(ctx, source, sw, sh, turns, w, h) {
+  const [tw, th] = turns % 2 ? [sh, sw] : [sw, sh];
+  const scale = Math.max(w / tw, h / th);
+  ctx.translate(w / 2, h / 2);
+  ctx.rotate((turns * Math.PI) / 2);
+  ctx.drawImage(source, (-sw * scale) / 2, (-sh * scale) / 2, sw * scale, sh * scale);
+}
+
+/** Tiny grey version of a picture, for comparing. */
+function thumbnail(source, sw, sh, turns, aspect) {
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(32 * Math.max(1, aspect));
+  canvas.height = Math.round(32 * Math.max(1, 1 / aspect));
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  drawTurned(ctx, source, sw, sh, turns, canvas.width, canvas.height);
+  const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  return Array.from({ length: data.length / 4 }, (_, i) => data[i * 4] + data[i * 4 + 1] + data[i * 4 + 2]);
+}
+
+/** Correlation of two equally sized pictures: 1 is the same, 0 unrelated. */
+function similarity(a, b) {
+  const mean = (x) => x.reduce((sum, v) => sum + v, 0) / x.length;
+  const [ma, mb] = [mean(a), mean(b)];
+  let [ab, aa, bb] = [0, 0, 0];
+  for (let i = 0; i < a.length; i++) {
+    ab += (a[i] - ma) * (b[i] - mb);
+    aa += (a[i] - ma) ** 2;
+    bb += (b[i] - mb) ** 2;
+  }
+  return aa && bb ? ab / Math.sqrt(aa * bb) : 0;
+}
+
 /** Best still the camera can give: a full-resolution photo, else a video frame. */
 async function grabStill(light) {
   const p = eye.photo;
@@ -1285,7 +1345,10 @@ async function grabStill(light) {
       if (p.flash) settings.fillLightMode = light === "flash" ? "flash" : "off";
       const blob = await withTimeout(p.capture.takePhoto(settings), 6000);
       const image = await createImageBitmap(blob); // honours EXIF rotation
-      return { image, source: "photo", width: image.width, height: image.height };
+      const video = $("eye-video");
+      // Some lenses only give small photos; then a video frame can be sharper.
+      if (video.videoWidth * video.videoHeight <= image.width * image.height * 1.1) return upright(image, video);
+      image.close();
     } catch (err) {
       console.warn("takePhoto failed, using a video frame", err);
     }
@@ -1341,8 +1404,8 @@ async function captureFrame(reqId, region, wantLight, wantSmall) {
     const data = canvas.toDataURL("image/jpeg", 0.92);
     const small = wantSmall ? smallCopy(canvas) : undefined;
     const lit = light ? ` with the ${light}` : unlit ? " (no flash or torch on this camera)" : "";
-    send({ type: "frame", reqId, data, small, width: w, height: h, source: `${still.source} ${fullW}x${fullH}${lit}`, lens: eye.label });
-    setQuality(`${eye.label || "Camera"} · ${still.source === "photo" ? "Photo" : "Video frame"} ${fullW}×${fullH}`);
+    send({ type: "frame", reqId, data, small, width: w, height: h, source: `${still.source} ${fullW}x${fullH}${lit}, video ${$("eye-video").videoWidth}x${$("eye-video").videoHeight}`, lens: eye.label });
+    setQuality(`${eye.label || "Camera"} · ${still.source.startsWith("photo") ? "Photo" : "Video frame"} ${fullW}×${fullH}`);
     $("eye-status").textContent = `Claude looked at ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
   } catch (err) {
     send({ type: "frame", reqId, error: err.message || "capture failed" });
