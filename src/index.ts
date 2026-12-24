@@ -210,10 +210,18 @@ type Action =
   | { action: "dismissTimer"; timer: string }
   | { action: "cancelTimer"; timer: string }
   | { action: "ackAlert"; alert: string }
+  | { action: "extendTimer"; timer: string; seconds?: number }
+  | { action: "extendWatch"; watch: string; seconds?: number }
   | { action: "stopWatch"; watch: string }
   | { action: "pick"; path: string; title: string }
   | { action: "unpick" }
   | { action: "have"; kind: string; item: string; have: boolean };
+
+/** Undefined means "the same again". */
+function extraSeconds(value: unknown): number | undefined {
+  const sec = Number(value);
+  return sec >= 1 && sec <= 4 * 3600 ? sec : undefined;
+}
 
 function applyAction(a: Action): void {
   switch (a.action) {
@@ -242,6 +250,12 @@ function applyAction(a: Action): void {
       break;
     case "ackAlert":
       board.acknowledge(String(a.alert), "board");
+      break;
+    case "extendTimer":
+      board.extendTimer(String(a.timer), extraSeconds(a.seconds));
+      break;
+    case "extendWatch":
+      watches.extend(String(a.watch), "board", extraSeconds(a.seconds));
       break;
     case "stopWatch":
       watches.stop(String(a.watch), "board");

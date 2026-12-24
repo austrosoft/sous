@@ -69,7 +69,7 @@ The token in the path is the authentication, so treat this URL like a password. 
 | `complete_step` / `reopen_step` | Ticks a step or un-ticks one (`current`, `last`, an id, or a position) |
 | `add_steps` / `edit_step` / `remove_step` | Changes the plan mid-cook |
 | `clear_board` | Empties the board |
-| `set_timer` / `adjust_timer` / `cancel_timer` | Manages timers |
+| `set_timer` / `adjust_timer` / `cancel_timer` | Manages timers. `adjust_timer` also extends camera watches; without an amount it runs the same length again |
 | `acknowledge_alert` | Dismisses whatever is ringing (timer or watch) on every board and cancels the repeat push. With nothing ringing, closes panels left open |
 | `list_cameras` | Lists the connected eyes |
 | `look` | Takes one full-resolution photo with an eye and returns it to Claude; `region` zooms into part of the frame at native resolution, `light` turns on the torch or flash for that one shot |

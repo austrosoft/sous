@@ -474,6 +474,8 @@ function ringing() {
     when: "Time's up",
     at: t.endsAt,
     ack: () => act("dismissTimer", { timer: t.id }),
+    lengthSec: t.setSec ?? t.durationSec,
+    extend: (seconds) => act("extendTimer", { timer: t.id, seconds }),
   }));
   const alerts = (state.alerts ?? [])
     .filter((a) => !gotItTaps.has(a.id))
@@ -485,8 +487,83 @@ function ringing() {
       when: "Seen",
       at: a.firedAt,
       ack: () => act("ackAlert", { alert: a.id }),
+      ...(a.kind === "done" || a.kind === "ended" ? watchExtension(a.watchId) : {}),
     }));
   return [...timers, ...alerts];
+}
+
+/** A finished watch can carry on; after a warning it is still running anyway. */
+function watchExtension(id) {
+  const w = state.watches?.find((x) => x.id === id);
+  return w ? { lengthSec: watchLength(w), extend: (seconds) => act("extendWatch", { watch: id, seconds }) } : {};
+}
+
+const watchLength = (w) => w.lengthSec ?? Math.round((w.endsAt - w.startsAt) / 1000);
+
+/** "45 sec", "1 min 30 sec", "5 min" or "1 h 30 min". */
+function lengthText(sec) {
+  if (sec < 60) return `${Math.round(sec)} sec`;
+  if (sec < 600 && Math.round(sec % 60)) return `${Math.floor(sec / 60)} min ${Math.round(sec % 60)} sec`;
+  const min = Math.round(sec / 60);
+  return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ""}`;
+}
+
+/** Ways to give more time: 1 minute, 5 minutes, the same again, or a time of your own. */
+function moreTimeButtons(lengthSec, extend) {
+  const box = document.createElement("div");
+  box.className = "more-time";
+  box.addEventListener("click", (e) => e.stopPropagation()); // on an alarm, the card behind it means "Got it"
+  const button = (label, onClick) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "btn";
+    b.textContent = label;
+    b.addEventListener("click", onClick);
+    return b;
+  };
+  let minutes = 10;
+  const own = document.createElement("div");
+  own.className = "own-time";
+  own.hidden = true;
+  const input = document.createElement("input");
+  input.className = "input";
+  input.type = "number";
+  input.inputMode = "decimal";
+  input.min = "0.5";
+  input.max = "240";
+  input.step = "any";
+  input.setAttribute("aria-label", "Minutes to add");
+  const show = (n) => {
+    minutes = Math.min(240, Math.max(1, n));
+    input.value = minutes;
+  };
+  const add = () => {
+    const sec = Math.round(Number(input.value) * 60);
+    if (sec >= 1 && sec <= 240 * 60) extend(sec);
+    else toast("Pick between 1 and 240 minutes");
+  };
+  input.addEventListener("input", () => (minutes = Number(input.value) || minutes));
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") add();
+  });
+  show(minutes);
+  own.append(
+    button("−", () => show(Math.ceil(minutes) - 1)),
+    input,
+    button("+", () => show(Math.floor(minutes) + 1)),
+    button("Add minutes", add),
+  );
+  own.lastChild.classList.add("own-add");
+  const quick = document.createElement("div");
+  quick.className = "quick-time";
+  quick.append(
+    button("+1 min", () => extend(60)),
+    button("+5 min", () => extend(300)),
+    button(`Same again (${lengthText(lengthSec)})`, () => extend()),
+    button("Pick a time", () => (own.hidden = !own.hidden)),
+  );
+  box.append(quick, own);
+  return box;
 }
 
 function gotIt(key) {
@@ -561,6 +638,12 @@ function onTimerTap(id) {
   }
   editingTimer = id;
   $("timer-edit-title").textContent = t.label;
+  $("timer-more").replaceChildren(
+    moreTimeButtons(t.setSec ?? t.durationSec, (seconds) => {
+      act("extendTimer", { timer: id, seconds });
+      closeSheets();
+    }),
+  );
   openSheet("timer-edit");
 }
 
@@ -626,6 +709,11 @@ function renderWatchSheet() {
   $("watch-title").textContent = `${w.camera}: ${w.brief}`;
   $("watch-goal").textContent = `Done when: ${noStop(w.doneWhen)}. Warn when: ${noStop(w.warnWhen)}.`;
   $("watch-stop").hidden = w.status !== "active";
+  if ($("watch-more").dataset.id !== w.id) {
+    $("watch-more").dataset.id = w.id;
+    $("watch-more").replaceChildren(moreTimeButtons(watchLength(w), (seconds) => act("extendWatch", { watch: w.id, seconds })));
+  }
+  $("watch-ends").textContent = w.status === "active" ? `Watching for another ${lengthText(Math.max(1, Math.ceil((w.endsAt - serverNow()) / 60_000)) * 60)}.` : "";
   $("watch-notes").replaceChildren(
     ...[...w.notes].reverse().map((n) => {
       const li = document.createElement("li");
@@ -655,7 +743,9 @@ function renderAlarm() {
       row.className = `alarm-row${x.kind === "done" ? " good" : ""}`;
       row.dataset.key = x.key;
       row.innerHTML =
-        '<div class="alarm-label"></div><div class="alarm-detail"></div><div class="alarm-ago"></div><button type="button" class="btn alarm-got">Got it</button>';
+        '<div class="alarm-label"></div><div class="alarm-detail"></div><div class="alarm-ago"></div><button type="button" class="btn alarm-got">Got it</button><div class="alarm-more"><span>Not done yet?</span></div>';
+      if (x.extend) row.querySelector(".alarm-more").append(moreTimeButtons(x.lengthSec, x.extend));
+      else row.querySelector(".alarm-more").remove();
       // The whole card is the button. Ignore the first moment, so a tap meant
       // for whatever was underneath doesn't silence an alarm nobody has seen.
       const shownAt = performance.now();
@@ -682,7 +772,27 @@ let alarmSound = null; // "alarm", "bing" or null
 
 const soundOn = () => audio?.state === "running";
 
+// The first tap anywhere turns sound on, which hides the "Sound is off" bar.
+// Wait until that tap is over, or the button under the finger moves away and
+// the tap lands on something else.
+let pressing = false;
+let pressTimer;
+document.addEventListener("pointerdown", () => {
+  pressing = true;
+  clearTimeout(pressTimer);
+}, { capture: true });
+for (const type of ["pointerup", "pointercancel"]) {
+  document.addEventListener(type, () => {
+    clearTimeout(pressTimer);
+    pressTimer = setTimeout(() => {
+      pressing = false;
+      renderSound();
+    }, 300);
+  }, { capture: true });
+}
+
 function renderSound() {
+  if (pressing) return;
   $("sound-bar").hidden = soundOn();
   $("alarm-sound").hidden = soundOn();
 }

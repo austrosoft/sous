@@ -40,6 +40,8 @@ export interface Timer {
   id: string;
   label: string;
   durationSec: number;
+  /** How long it was first set for, to run the same again. */
+  setSec?: number;
   /** Epoch ms when the timer ends. */
   endsAt: number;
   /** Set once someone dismisses the alarm. */
@@ -364,6 +366,14 @@ export class Board extends EventEmitter {
     return { ...timer };
   }
 
+  hasTimer(ref: string): boolean {
+    try {
+      return Boolean(this.findTimer(ref));
+    } catch {
+      return false;
+    }
+  }
+
   private findTimer(ref: string): Timer {
     const lower = ref.toLowerCase();
     const timer =
@@ -379,12 +389,20 @@ export class Board extends EventEmitter {
     const timer = this.findTimer(ref);
     this.settleAlert(timer, "timer changed");
     timer.alertId = undefined;
-    const base = Math.max(timer.endsAt, Date.now());
-    timer.endsAt = base + deltaSec * 1000;
-    timer.durationSec += deltaSec;
+    timer.setSec ??= timer.durationSec;
+    const now = Date.now();
+    const ended = timer.endsAt <= now;
+    timer.endsAt = (ended ? now : timer.endsAt) + deltaSec * 1000;
+    timer.durationSec = ended ? deltaSec : timer.durationSec + deltaSec;
     timer.dismissed = false;
     this.commit();
     return { ...timer };
+  }
+
+  /** Give a timer more time: the length it was first set for, unless told otherwise. */
+  extendTimer(ref: string, sec?: number): Timer {
+    const timer = this.findTimer(ref);
+    return this.adjustTimer(timer.id, sec || (timer.setSec ?? timer.durationSec));
   }
 
   /** Stop a timer that is ringing. One that is still running is left alone. */
