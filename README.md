@@ -5,7 +5,7 @@ A cooking companion for Claude. Sous gives Claude a **shared kitchen board** you
 - **Board:** a phone-, tablet- and laptop-friendly web page that shows the current step large, the next steps smaller, and timers pinned to the top. It's dark, has big text, and fits on one screen with no scrolling. Tap **Done** to tick a step, or let Claude tick it. Every open screen stays in sync.
 - **Sous:** the board's animated sous chef. Sous greets you, cheers when you tick a step, writes new steps in, and shouts when a timer rings. Claude can put a line in Sous's speech bubble.
 - **Eyes:** open the same page on a spare phone, tap **Eye**, name it (for example *Stove*), and prop it up. When you say "Claude, check Stove", Claude takes one picture and judges it. Pictures are taken only on request and are never stored.
-- **Timers:** set them on the board or by voice through Claude. They ring and flash on every screen.
+- **Timers:** set them on the board or by voice through Claude. They run on the server and are saved, so they survive a closed board or a restart. When one ends, every open board rings until someone taps **Got it**, and your phone gets a push (repeated once after 60 seconds).
 - **Recipes (optional):** Claude reads Markdown recipes from a GitHub repository, saves drafts to a `wip/` folder, and promotes them when you're happy with them. On the board, **📖 Recipes** lists everything in the repository (drafts first, then by last made, with the verdict from the recipes README) and shows each one in full. **Cook this** marks a recipe as picked; say "I picked a recipe, let's cook" and Claude turns it into steps.
 
 It's a single Node server that hosts an MCP endpoint (for Claude), the web page, and a WebSocket that keeps screens in sync.
@@ -31,7 +31,9 @@ See [`.env.example`](.env.example).
 | `SOUS_TOKEN` | yes | Shared secret (6+ characters, longer is safer) for the board, cameras and MCP endpoint. After 10 wrong tries, an address is locked out for 15 minutes |
 | `PORT` | no | Defaults to 3000 |
 | `PUBLIC_URL` | no | Board URL shown to Claude. On Railway it comes from `RAILWAY_PUBLIC_DOMAIN` |
-| `DATA_DIR` | no | Keeps the board in `board.json` across restarts |
+| `DATA_DIR` | no | Keeps the board (`board.json`) and timers and alerts (`sous.db`, SQLite) across restarts |
+| `NOTIFY_URL` | no | Phone push when a timer ends: an [ntfy](https://ntfy.sh) topic URL, or any webhook that takes a text body. Use a long random topic, since anyone who knows a public topic can read it |
+| `NOTIFY_TOKEN` | no | Sent as `Authorization: Bearer …`, for a protected ntfy topic |
 | `RECIPES_REPO` | no | `owner/name` of a GitHub repository with Markdown recipes. Without it, the recipe tools are off |
 | `GITHUB_TOKEN` | for private repos or saving | Fine-grained token limited to that repository, with **Contents: Read and write** |
 | `RECIPES_BRANCH` | no | Defaults to the repository's default branch |
@@ -59,12 +61,13 @@ The token in the path is the authentication, so treat this URL like a password. 
 
 | Tool | What it does |
 |---|---|
-| `get_board` | Shows the recipe, the steps (with ids and done state), the current step and the timers |
+| `get_board` | Shows the recipe, the steps (with ids and done state), the current step, running timers, and alerts that fired with whether they were acknowledged |
 | `show_recipe` | Replaces the board with a title plus `prep` (mise en place) and `cook` steps |
 | `complete_step` / `reopen_step` | Ticks a step or un-ticks one (`current`, `last`, an id, or a position) |
 | `add_steps` / `edit_step` / `remove_step` | Changes the plan mid-cook |
 | `clear_board` | Empties the board |
 | `set_timer` / `adjust_timer` / `cancel_timer` | Manages timers |
+| `acknowledge_alert` | Stops a ringing timer on every board and cancels the repeat push |
 | `list_cameras` | Lists the connected eyes |
 | `look` | Takes one full-resolution photo with an eye and returns it to Claude; `region` zooms into part of the frame at native resolution, `light` turns on the torch or flash for that one shot |
 | `list_recipes` / `get_recipe` | Finds (with a loose search) and reads recipes in the repository |
@@ -73,6 +76,11 @@ The token in the path is the authentication, so treat this URL like a password. 
 | `delete_recipe` | Deletes a file (it stays in git history) |
 
 A typical session: "Let's make the Hungarian duck." Claude calls `get_recipe` and then `show_recipe`, and the board fills. "Done with the shallots." Claude calls `complete_step`. "Check Stove, how's the sear?" Claude calls `look`, says it needs another minute, and calls `set_timer`.
+
+## Tips for alarms
+
+- Browsers block sound until the page is tapped. If the board says **Sound is off**, tap **Turn sound on**: it plays the real alarm once.
+- Keep the board open in the foreground. It asks the screen to stay on, and warns you if the browser won't allow it.
 
 ## Tips for the eye phone
 
@@ -89,7 +97,7 @@ npm test          # unit and integration tests
 npm run typecheck
 ```
 
-`src/board.ts` is the board state, `src/cameras.ts` is the eye registry and on-demand capture, `src/recipes.ts` is the GitHub-backed recipe store, `src/mcp.ts` holds the MCP tools, and `src/index.ts` is the HTTP, WebSocket and auth layer. The UI is plain HTML, CSS and JS in `public/` with no build step.
+`src/board.ts` is the board state, `src/store.ts` saves timers and alerts, `src/alarms.ts` raises alerts and sends pushes through `src/notify.ts`, `src/cameras.ts` is the eye registry and on-demand capture, `src/recipes.ts` is the GitHub-backed recipe store, `src/mcp.ts` holds the MCP tools, and `src/index.ts` is the HTTP, WebSocket and auth layer. The UI is plain HTML, CSS and JS in `public/` with no build step.
 
 ## License
 

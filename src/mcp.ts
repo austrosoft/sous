@@ -11,7 +11,8 @@ const INSTRUCTIONS = `Sous gives you a shared kitchen board and camera "eyes" wh
 The board is a web page the user glances at with wet hands. It shows the current step large, the next two smaller, and timers pinned on top.
 - When a recipe is chosen, call show_recipe with short steps split into "prep" (mise en place) and "cook". Keep each step's text under about 60 characters and put the cue (time, heat, what to look for) in detail. Always include the full ingredient list (with amounts) and the tools needed (pans, trays, thermometer, etc.), so the user can gather everything before starting.
 - When the user says they finished something, call complete_step. Call get_board if you are unsure where they are; they may have ticked steps on the screen themselves.
-- Set timers with set_timer whenever a step has a duration, and tell the user out loud.
+- Set timers with set_timer whenever a step has a duration, and tell the user out loud. Timers run on the server, so they keep going if this conversation drops.
+- When a timer ends, every open board rings and the user's phone gets a push until someone acknowledges it. After a break or reconnect, call get_board: it lists running timers and alerts that fired, and whether they were acknowledged. If one is not, tell the user. When they say they heard it ("got it", "I'm on it"), call acknowledge_alert.
 - When the user asks you to look ("check Stove", "how does this look?"), call look and judge from the picture. For fine detail, look again with a region to zoom in at full resolution. If it is too dark, look again with light on. Pictures are taken on demand and not stored.
 - The board has an animated sous chef called Sous, with a speech bubble. Sous reacts automatically when steps are ticked, added or timers ring. Use say to have Sous show a short, friendly line worth showing (a tip, encouragement, what to watch for), not to repeat the step. Lines are shown as Sous speaking, so write them in Sous's voice.
 - Recipes live in a git repo. Use list_recipes and get_recipe to load them. The user can also browse recipes on the board and tap "Cook this": get_board then shows a "Picked to cook next" recipe. When they say something like "I picked a recipe, let's cook", call get_board, read the picked recipe and call show_recipe with its path. Save new or changed recipes as drafts with save_recipe (they go to the work-in-progress folder) and only promote_recipe when the user is happy with it.`;
@@ -71,9 +72,11 @@ export interface Deps {
   cameras: Cameras;
   recipes?: RecipeStore;
   publicUrl?: string;
+  /** Whether timer alerts are also pushed to a phone. */
+  pushEnabled?: boolean;
 }
 
-export function createMcpServer({ board, cameras, recipes, publicUrl }: Deps): McpServer {
+export function createMcpServer({ board, cameras, recipes, publicUrl, pushEnabled }: Deps): McpServer {
   const server = new McpServer({ name: "sous", version: "0.1.0" }, { instructions: INSTRUCTIONS });
   const readOnly = { readOnlyHint: true, openWorldHint: false };
 
@@ -83,12 +86,13 @@ export function createMcpServer({ board, cameras, recipes, publicUrl }: Deps): M
     "get_board",
     {
       title: "Get board",
-      description: "Show what is on the kitchen board: recipe, steps with ids and done state, current step, timers.",
+      description: "Show what is on the kitchen board: recipe, steps with ids and done state, current step, running timers with time left, and timer alerts that fired with whether they were acknowledged.",
       annotations: readOnly,
     },
     async () => {
       await fillMissingItems(board, recipes);
-      return text(board.describe() + (publicUrl ? `\n\nBoard page: ${publicUrl}` : ""));
+      const push = pushEnabled ? "" : "\n\nPhone push is off (NOTIFY_URL is not set): alerts only ring on open boards.";
+      return text(board.describe() + push + (publicUrl ? `\n\nBoard page: ${publicUrl}` : ""));
     },
   );
 
@@ -263,7 +267,7 @@ export function createMcpServer({ board, cameras, recipes, publicUrl }: Deps): M
     "set_timer",
     {
       title: "Set timer",
-      description: "Start a countdown on the board. It rings on every screen when it ends.",
+      description: "Start a countdown on the board. It runs on the server. When it ends it rings on every open board and pushes to the user's phone until acknowledged.",
       inputSchema: {
         label: z.string().describe('What it is for, e.g. "Pasta" or "Flip duck".'),
         minutes: z.number().min(0).default(0),
@@ -308,6 +312,23 @@ export function createMcpServer({ board, cameras, recipes, publicUrl }: Deps): M
       attempt(() => {
         const t = board.cancelTimer(timer);
         return text(`Cancelled timer "${t.label}".`);
+      }),
+  );
+
+  server.registerTool(
+    "acknowledge_alert",
+    {
+      title: "Acknowledge alert",
+      description:
+        "Stop a ringing timer alert on every board and cancel the repeat phone push. Only call it once the user has clearly heard it.",
+      inputSchema: {
+        alert: z.string().default("all").describe('Alert id like "a3", the timer\'s label, or "all".'),
+      },
+    },
+    async ({ alert }) =>
+      attempt(() => {
+        const done = board.acknowledge(alert, "claude");
+        return text(done.length ? `Acknowledged: ${done.map((a) => a.label).join(", ")}.` : "Nothing is ringing.");
       }),
   );
 
