@@ -474,6 +474,8 @@ function ringing() {
     when: "Time's up",
     at: t.endsAt,
     ack: () => act("dismissTimer", { timer: t.id }),
+    lengthSec: t.setSec ?? t.durationSec,
+    extend: (seconds) => act("extendTimer", { timer: t.id, seconds }),
   }));
   const alerts = (state.alerts ?? [])
     .filter((a) => !gotItTaps.has(a.id))
@@ -485,8 +487,83 @@ function ringing() {
       when: "Seen",
       at: a.firedAt,
       ack: () => act("ackAlert", { alert: a.id }),
+      ...(a.kind === "done" || a.kind === "ended" ? watchExtension(a.watchId) : {}),
     }));
   return [...timers, ...alerts];
+}
+
+/** A finished watch can carry on; after a warning it is still running anyway. */
+function watchExtension(id) {
+  const w = state.watches?.find((x) => x.id === id);
+  return w ? { lengthSec: watchLength(w), extend: (seconds) => act("extendWatch", { watch: id, seconds }) } : {};
+}
+
+const watchLength = (w) => w.lengthSec ?? Math.round((w.endsAt - w.startsAt) / 1000);
+
+/** "45 sec", "1 min 30 sec", "5 min" or "1 h 30 min". */
+function lengthText(sec) {
+  if (sec < 60) return `${Math.round(sec)} sec`;
+  if (sec < 600 && Math.round(sec % 60)) return `${Math.floor(sec / 60)} min ${Math.round(sec % 60)} sec`;
+  const min = Math.round(sec / 60);
+  return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ""}`;
+}
+
+/** Ways to give more time: 1 minute, 5 minutes, the same again, or a time of your own. */
+function moreTimeButtons(lengthSec, extend) {
+  const box = document.createElement("div");
+  box.className = "more-time";
+  box.addEventListener("click", (e) => e.stopPropagation()); // on an alarm, the card behind it means "Got it"
+  const button = (label, onClick) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "btn";
+    b.textContent = label;
+    b.addEventListener("click", onClick);
+    return b;
+  };
+  let minutes = 10;
+  const own = document.createElement("div");
+  own.className = "own-time";
+  own.hidden = true;
+  const input = document.createElement("input");
+  input.className = "input";
+  input.type = "number";
+  input.inputMode = "decimal";
+  input.min = "0.5";
+  input.max = "240";
+  input.step = "any";
+  input.setAttribute("aria-label", "Minutes to add");
+  const show = (n) => {
+    minutes = Math.min(240, Math.max(1, n));
+    input.value = minutes;
+  };
+  const add = () => {
+    const sec = Math.round(Number(input.value) * 60);
+    if (sec >= 1 && sec <= 240 * 60) extend(sec);
+    else toast("Pick between 1 and 240 minutes");
+  };
+  input.addEventListener("input", () => (minutes = Number(input.value) || minutes));
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") add();
+  });
+  show(minutes);
+  own.append(
+    button("−", () => show(Math.ceil(minutes) - 1)),
+    input,
+    button("+", () => show(Math.floor(minutes) + 1)),
+    button("Add minutes", add),
+  );
+  own.lastChild.classList.add("own-add");
+  const quick = document.createElement("div");
+  quick.className = "quick-time";
+  quick.append(
+    button("+1 min", () => extend(60)),
+    button("+5 min", () => extend(300)),
+    button(`Same again (${lengthText(lengthSec)})`, () => extend()),
+    button("Pick a time", () => (own.hidden = !own.hidden)),
+  );
+  box.append(quick, own);
+  return box;
 }
 
 function gotIt(key) {
@@ -561,6 +638,12 @@ function onTimerTap(id) {
   }
   editingTimer = id;
   $("timer-edit-title").textContent = t.label;
+  $("timer-more").replaceChildren(
+    moreTimeButtons(t.setSec ?? t.durationSec, (seconds) => {
+      act("extendTimer", { timer: id, seconds });
+      closeSheets();
+    }),
+  );
   openSheet("timer-edit");
 }
 
@@ -626,6 +709,11 @@ function renderWatchSheet() {
   $("watch-title").textContent = `${w.camera}: ${w.brief}`;
   $("watch-goal").textContent = `Done when: ${noStop(w.doneWhen)}. Warn when: ${noStop(w.warnWhen)}.`;
   $("watch-stop").hidden = w.status !== "active";
+  if ($("watch-more").dataset.id !== w.id) {
+    $("watch-more").dataset.id = w.id;
+    $("watch-more").replaceChildren(moreTimeButtons(watchLength(w), (seconds) => act("extendWatch", { watch: w.id, seconds })));
+  }
+  $("watch-ends").textContent = w.status === "active" ? `Watching for another ${lengthText(Math.max(1, Math.ceil((w.endsAt - serverNow()) / 60_000)) * 60)}.` : "";
   $("watch-notes").replaceChildren(
     ...[...w.notes].reverse().map((n) => {
       const li = document.createElement("li");
@@ -655,7 +743,9 @@ function renderAlarm() {
       row.className = `alarm-row${x.kind === "done" ? " good" : ""}`;
       row.dataset.key = x.key;
       row.innerHTML =
-        '<div class="alarm-label"></div><div class="alarm-detail"></div><div class="alarm-ago"></div><button type="button" class="btn alarm-got">Got it</button>';
+        '<div class="alarm-label"></div><div class="alarm-detail"></div><div class="alarm-ago"></div><button type="button" class="btn alarm-got">Got it</button><div class="alarm-more"><span>Not done yet?</span></div>';
+      if (x.extend) row.querySelector(".alarm-more").append(moreTimeButtons(x.lengthSec, x.extend));
+      else row.querySelector(".alarm-more").remove();
       // The whole card is the button. Ignore the first moment, so a tap meant
       // for whatever was underneath doesn't silence an alarm nobody has seen.
       const shownAt = performance.now();
@@ -682,7 +772,27 @@ let alarmSound = null; // "alarm", "bing" or null
 
 const soundOn = () => audio?.state === "running";
 
+// The first tap anywhere turns sound on, which hides the "Sound is off" bar.
+// Wait until that tap is over, or the button under the finger moves away and
+// the tap lands on something else.
+let pressing = false;
+let pressTimer;
+document.addEventListener("pointerdown", () => {
+  pressing = true;
+  clearTimeout(pressTimer);
+}, { capture: true });
+for (const type of ["pointerup", "pointercancel"]) {
+  document.addEventListener(type, () => {
+    clearTimeout(pressTimer);
+    pressTimer = setTimeout(() => {
+      pressing = false;
+      renderSound();
+    }, 300);
+  }, { capture: true });
+}
+
 function renderSound() {
+  if (pressing) return;
   $("sound-bar").hidden = soundOn();
   $("alarm-sound").hidden = soundOn();
 }
@@ -1276,6 +1386,66 @@ async function lightUp() {
   return eye.photo?.flash ? "flash" : "";
 }
 
+/**
+ * An iPad can hand over photos turned on their side, while its video is
+ * upright. So compare the photo with the video and turn it to match.
+ */
+function upright(image, video) {
+  const still = { image, source: "photo", width: image.width, height: image.height };
+  if (!video.videoWidth) return still;
+  const target = thumbnail(video, video.videoWidth, video.videoHeight, 0, video.videoWidth / video.videoHeight);
+  const scores = [0, 1, 2, 3].map((turns) =>
+    similarity(target, thumbnail(image, image.width, image.height, turns, video.videoWidth / video.videoHeight)),
+  );
+  const sideways = image.width !== image.height && image.width > image.height !== video.videoWidth > video.videoHeight;
+  let turns = 0;
+  if (sideways) {
+    // Too alike to tell (a blank wall)? Go with what the last clear picture needed.
+    turns = Math.abs(scores[1] - scores[3]) < 0.05 && eye.turns ? eye.turns : scores[1] >= scores[3] ? 1 : 3;
+  } else if (scores[2] > scores[0] + 0.3) turns = 2;
+  if (sideways) eye.turns = turns;
+  if (!turns) return still;
+  const canvas = document.createElement("canvas");
+  canvas.width = turns % 2 ? image.height : image.width;
+  canvas.height = turns % 2 ? image.width : image.height;
+  drawTurned(canvas.getContext("2d"), image, image.width, image.height, turns, canvas.width, canvas.height);
+  image.close();
+  return { image: canvas, source: `photo turned ${turns * 90}°`, width: canvas.width, height: canvas.height };
+}
+
+/** Draw a picture turned clockwise by quarter turns, filling w x h (cropping what doesn't fit). */
+function drawTurned(ctx, source, sw, sh, turns, w, h) {
+  const [tw, th] = turns % 2 ? [sh, sw] : [sw, sh];
+  const scale = Math.max(w / tw, h / th);
+  ctx.translate(w / 2, h / 2);
+  ctx.rotate((turns * Math.PI) / 2);
+  ctx.drawImage(source, (-sw * scale) / 2, (-sh * scale) / 2, sw * scale, sh * scale);
+}
+
+/** Tiny grey version of a picture, for comparing. */
+function thumbnail(source, sw, sh, turns, aspect) {
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(32 * Math.max(1, aspect));
+  canvas.height = Math.round(32 * Math.max(1, 1 / aspect));
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  drawTurned(ctx, source, sw, sh, turns, canvas.width, canvas.height);
+  const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  return Array.from({ length: data.length / 4 }, (_, i) => data[i * 4] + data[i * 4 + 1] + data[i * 4 + 2]);
+}
+
+/** Correlation of two equally sized pictures: 1 is the same, 0 unrelated. */
+function similarity(a, b) {
+  const mean = (x) => x.reduce((sum, v) => sum + v, 0) / x.length;
+  const [ma, mb] = [mean(a), mean(b)];
+  let [ab, aa, bb] = [0, 0, 0];
+  for (let i = 0; i < a.length; i++) {
+    ab += (a[i] - ma) * (b[i] - mb);
+    aa += (a[i] - ma) ** 2;
+    bb += (b[i] - mb) ** 2;
+  }
+  return aa && bb ? ab / Math.sqrt(aa * bb) : 0;
+}
+
 /** Best still the camera can give: a full-resolution photo, else a video frame. */
 async function grabStill(light) {
   const p = eye.photo;
@@ -1285,7 +1455,10 @@ async function grabStill(light) {
       if (p.flash) settings.fillLightMode = light === "flash" ? "flash" : "off";
       const blob = await withTimeout(p.capture.takePhoto(settings), 6000);
       const image = await createImageBitmap(blob); // honours EXIF rotation
-      return { image, source: "photo", width: image.width, height: image.height };
+      const video = $("eye-video");
+      // Some lenses only give small photos; then a video frame can be sharper.
+      if (video.videoWidth * video.videoHeight <= image.width * image.height * 1.1) return upright(image, video);
+      image.close();
     } catch (err) {
       console.warn("takePhoto failed, using a video frame", err);
     }
@@ -1341,8 +1514,8 @@ async function captureFrame(reqId, region, wantLight, wantSmall) {
     const data = canvas.toDataURL("image/jpeg", 0.92);
     const small = wantSmall ? smallCopy(canvas) : undefined;
     const lit = light ? ` with the ${light}` : unlit ? " (no flash or torch on this camera)" : "";
-    send({ type: "frame", reqId, data, small, width: w, height: h, source: `${still.source} ${fullW}x${fullH}${lit}`, lens: eye.label });
-    setQuality(`${eye.label || "Camera"} · ${still.source === "photo" ? "Photo" : "Video frame"} ${fullW}×${fullH}`);
+    send({ type: "frame", reqId, data, small, width: w, height: h, source: `${still.source} ${fullW}x${fullH}${lit}, video ${$("eye-video").videoWidth}x${$("eye-video").videoHeight}`, lens: eye.label });
+    setQuality(`${eye.label || "Camera"} · ${still.source.startsWith("photo") ? "Photo" : "Video frame"} ${fullW}×${fullH}`);
     $("eye-status").textContent = `Claude looked at ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
   } catch (err) {
     send({ type: "frame", reqId, error: err.message || "capture failed" });

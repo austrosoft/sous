@@ -28,6 +28,8 @@ export interface Watch {
   /** When checking starts (later than createdAt with start_after_minutes). */
   startsAt: number;
   endsAt: number;
+  /** How long it was first set for, to run the same again. */
+  lengthSec?: number;
   nextAt: number;
   status: WatchStatus;
   finishedAt?: number;
@@ -112,6 +114,7 @@ export class Watches extends EventEmitter {
       light: input.light,
       startsAt,
       endsAt: startsAt + input.maxSec * 1000,
+      lengthSec: input.maxSec,
       nextAt: startsAt,
       status: "active",
       notes: [],
@@ -119,6 +122,36 @@ export class Watches extends EventEmitter {
     this.watches.push(watch);
     this.commit();
     return structuredClone(watch);
+  }
+
+  /**
+   * Keep watching for longer: the length it was first set for, unless told
+   * otherwise. Picks a finished watch up again, still knowing the first photo.
+   */
+  extend(id: string, by: "board" | "claude", sec?: number, now = Date.now()): Watch {
+    const watch = this.find(id);
+    watch.lengthSec ??= Math.round((watch.endsAt - watch.startsAt) / 1000);
+    const add = sec || watch.lengthSec;
+    if (watch.status === "active") {
+      watch.endsAt = Math.max(now, watch.endsAt + add * 1000);
+      watch.nextAt = Math.min(watch.nextAt, watch.endsAt);
+    } else {
+      if (add <= 0) throw new Error("That watch has already finished. Give it more time, not less.");
+      if (this.active().length >= MAX_ACTIVE) throw new Error(`Already watching ${MAX_ACTIVE} things. Stop one first.`);
+      watch.status = "active";
+      watch.finishedAt = undefined;
+      watch.endsAt = now + add * 1000;
+      watch.nextAt = Math.min(now + watch.intervalSec * 1000, watch.endsAt);
+    }
+    this.board.acknowledgeWatch(watch.id, by);
+    this.commit();
+    return structuredClone(watch);
+  }
+
+  /** Newest watch by id or camera name, if there is one. */
+  match(ref: string): Watch | undefined {
+    const lower = ref.trim().toLowerCase();
+    return structuredClone(this.watches.findLast((w) => w.id === lower || w.camera.toLowerCase() === lower));
   }
 
   stop(id: string, by: "board" | "claude"): Watch {

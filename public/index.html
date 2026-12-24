@@ -211,10 +211,9 @@
 
     <section id="timer-edit" class="sheet" hidden>
       <header><h2 id="timer-edit-title">Timer</h2><button class="btn close" data-close type="button">Close</button></header>
+      <div id="timer-more"></div>
       <div class="row wrap">
         <button class="btn" type="button" data-adj="-60">−1 min</button>
-        <button class="btn" type="button" data-adj="60">+1 min</button>
-        <button class="btn" type="button" data-adj="300">+5 min</button>
         <button class="btn danger" type="button" id="timer-cancel">Cancel timer</button>
       </div>
     </section>
@@ -223,6 +222,8 @@
       <header><h2 id="watch-title">Watch</h2><button class="btn close" data-close type="button">Close</button></header>
       <p id="watch-goal" class="hint"></p>
       <ol id="watch-notes" class="watch-notes"></ol>
+      <p id="watch-ends" class="hint"></p>
+      <div id="watch-more"></div>
       <button id="watch-stop" class="btn danger" type="button">Stop watching</button>
     </section>
 
