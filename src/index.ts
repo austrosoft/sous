@@ -211,6 +211,7 @@ type Action =
   | { action: "adjustTimer"; timer: string; seconds: number }
   | { action: "dismissTimer"; timer: string }
   | { action: "cancelTimer"; timer: string }
+  | { action: "nextTimer"; timer: string }
   | { action: "ackAlert"; alert: string }
   | { action: "extendTimer"; timer: string; seconds?: number }
   | { action: "extendWatch"; watch: string; seconds?: number }
@@ -249,6 +250,9 @@ function applyAction(a: Action): void {
       break;
     case "cancelTimer":
       board.cancelTimer(String(a.timer));
+      break;
+    case "nextTimer":
+      board.nextTimer(String(a.timer), "board");
       break;
     case "ackAlert":
       board.acknowledge(String(a.alert), "board");

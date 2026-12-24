@@ -2,7 +2,7 @@ import { McpServer, type RegisteredTool } from "@modelcontextprotocol/sdk/server
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { Board } from "./board.js";
-import { formatDuration, ringingText, watchAlertTitle } from "./board.js";
+import { followUpText, formatDuration, ringingText, type Timer, watchAlertTitle } from "./board.js";
 import type { Cameras } from "./cameras.js";
 import { clockTime, nextClockTime, ringsAt } from "./clock.js";
 import type { RecipeStore } from "./recipes.js";
@@ -16,6 +16,7 @@ The board is a web page the user glances at with wet hands. It shows the current
 - When the user says they finished something, call complete_step. Call get_board if you are unsure where they are; they may have ticked steps on the screen themselves.
 - Set timers with set_timer whenever a step has a duration, and tell the user out loud. Timers run on the server, so they keep going if this conversation drops. For a clock time ("ring at quarter to eight") pass at instead of a duration. Replies say when each timer rings and get_board starts with the current time, so you don't need to look the time up.
 - If something is ringing, every tool reply ends with "RINGING NOW, tell the user: ...". Tell the user straight away, before anything else. It stays until the alert is acknowledged.
+- When one timed thing follows another ("3 minutes, flip, 3 more"), set both at once with set_timer's then. The follow-up starts when the first is acknowledged, because that is when the food is really flipped, on the board or through acknowledge_alert. If the user did it before the timer rang ("I flipped early"), call next_timer. cancel_timer drops the whole chain.
 - When a timer ends, every open board rings and the user's phone gets a push until someone acknowledges it. After a break or reconnect, call get_board: it lists running timers and alerts that fired, and whether they were acknowledged. If one is not, tell the user. When they say they heard it ("got it", "I'm on it") or want it gone ("dismiss it", "close that"), call acknowledge_alert straight away, without asking which one. When it isn't done yet ("extend it", "another 5 minutes"), call adjust_timer, which also extends camera watches. Everything on the board can be cleared by voice: acknowledge_alert for anything ringing or popped up, cancel_timer, stop_watch, clear_board.
 - When the user asks you to look ("check Stove", "how does this look?"), call look and judge from the picture. For fine detail, look again with a region to zoom in at full resolution. If it is too dark, look again with light on. Pictures are taken on demand and not stored.
 - To keep an eye on something over time ("watch the onions", "check every minute for 5 minutes"), call start_watch instead of looking repeatedly. The server takes the photos, leaves a note on the board after every check, and rings when it is done or something looks wrong. It returns at once, so carry on talking. Call watch_status when the user asks how it is going, or after an alert.
@@ -42,6 +43,11 @@ const regionInput = z.object({
 
 function text(t: string) {
   return { content: [{ type: "text" as const, text: t }] };
+}
+
+/** `Started "Smelts out", 3m, rings at 19:29.` */
+function startedText(t: Timer): string {
+  return `Started "${t.label}", ${formatDuration(t.durationSec)}, ${ringsAt(t.endsAt)}.${t.then ? ` ${followUpText(t.then)}` : ""}`;
 }
 
 function fail(err: unknown) {
@@ -342,9 +348,20 @@ export function createMcpServer({ board, cameras, watches, recipes, publicUrl, c
           .string()
           .optional()
           .describe('Ring at this kitchen clock time instead of after a duration, 24-hour, e.g. "19:45". Means the next time the clock shows it.'),
+        then: z
+          .array(
+            z.object({
+              label: z.string().min(1),
+              minutes: z.number().min(0).default(0),
+              seconds: z.number().min(0).default(0),
+            }),
+          )
+          .max(5)
+          .optional()
+          .describe('Timers to run after this one, in order, e.g. [{label: "Smelts out", minutes: 3}]. Each starts when the one before it is acknowledged.'),
       },
     },
-    async ({ label, minutes, seconds, at }) =>
+    async ({ label, minutes, seconds, at, then = [] }) =>
       attempt(() => {
         const now = Date.now();
         let total = minutes * 60 + seconds;
@@ -352,8 +369,27 @@ export function createMcpServer({ board, cameras, watches, recipes, publicUrl, c
         const endsAt = at ? nextClockTime(at, now) : undefined;
         if (endsAt) total = (endsAt - now) / 1000;
         else if (total < 1) throw new Error("A timer needs at least one second, or a clock time in at.");
-        const t = board.addTimer(label, total, endsAt);
-        return text(`Timer ${t.id} "${t.label}" set for ${formatDuration(total)}, ${ringsAt(t.endsAt)}.`);
+        const chain = then.map((f) => ({ label: f.label.trim(), durationSec: Math.round(f.minutes * 60 + f.seconds) }));
+        const empty = chain.find((f) => f.durationSec < 1);
+        if (empty) throw new Error(`The follow-up "${empty.label}" needs a duration of at least one second.`);
+        const t = board.addTimer(label, total, endsAt, chain);
+        const after = t.then ? ` ${followUpText(t.then)}` : "";
+        return text(`Timer ${t.id} "${t.label}" set for ${formatDuration(total)}, ${ringsAt(t.endsAt)}.${after}`);
+      }),
+  );
+
+  server.registerTool(
+    "next_timer",
+    {
+      title: "Go to the follow-up timer now",
+      description:
+        'For "I flipped early": ends a timer that has a follow-up (set with then) without ringing, and starts the follow-up now. Leave timer out for the ringing one, or the only one with a follow-up.',
+      inputSchema: { timer: z.string().optional().describe("Timer id or label.") },
+    },
+    async ({ timer }) =>
+      attempt(() => {
+        const { ended, started } = board.nextTimer(timer, "claude");
+        return text(`Ended "${ended.label}". ${startedText(started)}`);
       }),
   );
 
@@ -387,13 +423,14 @@ export function createMcpServer({ board, cameras, watches, recipes, publicUrl, c
     "cancel_timer",
     {
       title: "Cancel timer",
-      description: "Stop and remove a timer, including one that is ringing. Leave timer out for the one that is ringing, or the only one there is. Camera watches are stopped with stop_watch.",
+      description: "Stop and remove a timer, including one that is ringing, and any follow-ups waiting behind it. Leave timer out for the one that is ringing, or the only one there is. Camera watches are stopped with stop_watch.",
       inputSchema: { timer: z.string().optional().describe("Timer id or label.") },
     },
     async ({ timer }) =>
       attempt(() => {
         const t = board.cancelTimer(timer ?? onlyClock(board));
-        return text(`Cancelled timer "${t.label}".`);
+        const dropped = t.then?.length ? ` Also dropped: ${t.then.map((f) => `"${f.label}"`).join(", ")}.` : "";
+        return text(`Cancelled "${t.label}".${dropped}`);
       }),
   );
 
@@ -402,7 +439,7 @@ export function createMcpServer({ board, cameras, watches, recipes, publicUrl, c
     {
       title: "Acknowledge alert",
       description:
-        "Dismiss what is on the board: stops ringing alerts (timer or camera watch) on every board, clears finished watches and cancels the repeat phone push. If nothing is ringing, closes any panel or recipe left open on the boards. Call it when the user has heard the alert or asks to dismiss, close or clear it.",
+        "Dismiss what is on the board: stops ringing alerts (timer or camera watch) on every board, clears finished watches and cancels the repeat phone push. If the timer has a follow-up, this starts it, and the reply says so. If nothing is ringing, closes any panel or recipe left open on the boards. Call it when the user has heard the alert or asks to dismiss, close or clear it.",
       inputSchema: {
         alert: z.string().default("all").describe('Alert id like "a3", the timer\'s label, the watch id, or "all".'),
       },
@@ -410,7 +447,10 @@ export function createMcpServer({ board, cameras, watches, recipes, publicUrl, c
     async ({ alert }) =>
       attempt(() => {
         const done = board.acknowledge(alert, "claude");
-        if (done.length) return text(`Dismissed: ${done.map((a) => (a.watchId ? watchAlertTitle(a) : a.label)).join(", ")}.`);
+        if (done.length) {
+          const names = done.map((a) => (a.watchId ? watchAlertTitle(a) : a.label)).join(", ");
+          return text([`Dismissed: ${names}.`, ...done.flatMap((a) => (a.started ? [startedText(a.started)] : []))].join(" "));
+        }
         closePanels?.();
         return text("Nothing is ringing. Closed any open panel on the boards.");
       }),

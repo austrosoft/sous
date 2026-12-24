@@ -477,7 +477,8 @@ function ringing() {
     key: tapKey(t),
     kind: "timer",
     title: t.label,
-    detail: "",
+    detail: t.then ? thenText(t) : "",
+    startsSec: t.then?.[0].durationSec,
     when: "Time's up",
     at: t.endsAt,
     ack: () => act("dismissTimer", { timer: t.id }),
@@ -514,6 +515,12 @@ function lengthText(sec) {
   if (sec < 600 && Math.round(sec % 60)) return `${Math.floor(sec / 60)} min ${Math.round(sec % 60)} sec`;
   const min = Math.round(sec / 60);
   return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ""}`;
+}
+
+/** "then: Smelts out, 3 min" */
+function thenText(t) {
+  const [next, ...rest] = t.then;
+  return `then: ${next.label}, ${lengthText(next.durationSec)}${rest.length ? ` (+${rest.length} more)` : ""}`;
 }
 
 /** Ways to give more time: 1 minute, 5 minutes, the same again, or a time of your own. */
@@ -612,7 +619,7 @@ function renderTimers() {
       el.type = "button";
       el.className = "timer";
       el.dataset.id = t.id;
-      el.innerHTML = '<span class="t-label"></span><span class="t-left"></span><span class="t-at"></span><span class="t-bar"></span>';
+      el.innerHTML = '<span class="t-label"></span><span class="t-left"></span><span class="t-sub"><span class="t-at"></span><span class="t-then"></span></span><span class="t-bar"></span>';
       el.addEventListener("click", () => onTimerTap(el.dataset.id));
     }
     const left = (t.endsAt - now) / 1000;
@@ -623,6 +630,7 @@ function renderTimers() {
     el.querySelector(".t-label").textContent = ringing ? t.label : t.label;
     el.querySelector(".t-left").textContent = ringing ? "DONE" : fmt(left);
     el.querySelector(".t-at").textContent = `${ringing ? "rang" : "rings"} ${clock(t.endsAt)}`;
+    el.querySelector(".t-then").textContent = t.then ? thenText(t) : "";
     const frac = t.durationSec > 0 ? Math.min(1, Math.max(0, left / t.durationSec)) : 0;
     el.querySelector(".t-bar").style.transform = `scaleX(${frac})`;
     // Keep sorted order, but only move a tile when needed: re-inserting it
@@ -654,6 +662,8 @@ function onTimerTap(id) {
       closeSheets();
     }),
   );
+  $("timer-next").hidden = !t.then;
+  $("timer-next-what").textContent = t.then ? thenText(t) : "";
   openSheet("timer-edit");
 }
 
@@ -833,6 +843,8 @@ function renderAlarm() {
     }
     row.querySelector(".alarm-label").textContent = x.title;
     row.querySelector(".alarm-detail").textContent = x.detail;
+    row.querySelector(".alarm-got").classList.toggle("starts", !!x.startsSec);
+    row.querySelector(".alarm-got").textContent = x.startsSec ? `Got it, start ${lengthText(x.startsSec)}` : "Got it";
     row.querySelector(".alarm-ago").textContent = `${x.when} · ${fmt(Math.floor((serverNow() - x.at) / 1000))} ago`;
     rows.delete(x.key);
   }
@@ -1277,6 +1289,10 @@ for (const b of document.querySelectorAll("[data-adj]")) {
 }
 $("watch-stop").addEventListener("click", () => {
   if (openWatch) act("stopWatch", { watch: openWatch });
+  closeSheets();
+});
+$("timer-next").addEventListener("click", () => {
+  if (editingTimer) act("nextTimer", { timer: editingTimer });
   closeSheets();
 });
 $("timer-cancel").addEventListener("click", () => {

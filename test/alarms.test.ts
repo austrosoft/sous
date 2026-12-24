@@ -53,6 +53,54 @@ test("adding time to a ringing timer stops the alert, and it rings again later",
   assert.equal(b.unacknowledged().length, 0);
 });
 
+const flipThenOut = (b: Board) => b.addTimer("Flip smelts", 1, undefined, [{ label: "Smelts out", durationSec: 180 }]);
+const labels = (b: Board) => b.snapshot.timers.filter((t) => !t.dismissed).map((t) => t.label);
+
+test("a follow-up starts when its timer is acknowledged, and only once", () => {
+  const b = new Board();
+  const t = flipThenOut(b);
+  b.fireDueTimers(t.endsAt);
+  assert.deepEqual(labels(b), ["Flip smelts"], "ringing alone starts nothing");
+  const before = Date.now();
+  const [done] = b.acknowledge("all", "claude");
+  assert.equal(done.started?.label, "Smelts out");
+  assert.ok(done.started!.endsAt >= before + 180_000);
+  b.dismissTimer(t.id);
+  b.acknowledge("all", "claude");
+  assert.deepEqual(labels(b), ["Smelts out"]);
+});
+
+test("extending a ringing timer keeps its follow-up waiting", () => {
+  const b = new Board();
+  const t = flipThenOut(b);
+  b.fireDueTimers(t.endsAt);
+  const more = b.extendTimer(t.id, 60);
+  assert.deepEqual(labels(b), ["Flip smelts"]);
+  assert.equal(more.then?.[0].label, "Smelts out");
+});
+
+test("doing it early starts the follow-up without ringing", () => {
+  const b = new Board();
+  b.addTimer("Rice", 600);
+  b.addTimer("Flip", 600, undefined, [{ label: "Out", durationSec: 60 }, { label: "Rest", durationSec: 300 }]);
+  const { started } = b.nextTimer(undefined, "claude");
+  assert.deepEqual(started.then, [{ label: "Rest", durationSec: 300 }]);
+  assert.deepEqual(labels(b), ["Rice", "Out"]);
+  assert.equal(b.unacknowledged().length, 0);
+  assert.throws(() => b.nextTimer("Rice", "claude"), /Nothing follows/);
+});
+
+test("a restart while ringing keeps the follow-up", () => {
+  const { json, db } = files();
+  const store = new Store(db);
+  const first = new Board(json, store);
+  first.fireDueTimers(flipThenOut(first).endsAt);
+  store.close();
+  const second = new Board(json, new Store(db));
+  second.acknowledge("all", "board");
+  assert.deepEqual(labels(second), ["Smelts out"]);
+});
+
 test("timers and alerts survive a restart, including one that ended while down", () => {
   const { json, db } = files();
   let store = new Store(db);
