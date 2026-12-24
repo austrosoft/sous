@@ -12,6 +12,7 @@ const EYE_STORE = "sous.eye";
 
 let ws;
 let state = null;
+let kitchenTz; // time zone for every clock time, so the board and Claude agree
 let clockSkew = 0; // serverNow - Date.now()
 let reconnectDelay = 500;
 let eye = null; // { stream, name, deviceId, label, photo, front, withBoard }
@@ -144,6 +145,7 @@ function handle(msg) {
       state.cameras = msg.cameras;
       state.watches = msg.watches ?? [];
       clockSkew = msg.serverNow - Date.now();
+      kitchenTz = msg.timeZone;
       if (!eyeOnly() && $("recipes").hidden) showScreen("board");
       syncGotIt();
       keepAwake();
@@ -610,15 +612,17 @@ function renderTimers() {
       el.type = "button";
       el.className = "timer";
       el.dataset.id = t.id;
-      el.innerHTML = '<span class="t-label"></span><span class="t-left"></span><span class="t-bar"></span>';
+      el.innerHTML = '<span class="t-label"></span><span class="t-left"></span><span class="t-at"></span><span class="t-bar"></span>';
       el.addEventListener("click", () => onTimerTap(el.dataset.id));
     }
     const left = (t.endsAt - now) / 1000;
     const ringing = left <= 0;
     el.classList.toggle("ringing", ringing);
+    el.classList.toggle("long", left >= 3600);
     el.classList.toggle("soon", !ringing && left <= 60);
     el.querySelector(".t-label").textContent = ringing ? t.label : t.label;
     el.querySelector(".t-left").textContent = ringing ? "DONE" : fmt(left);
+    el.querySelector(".t-at").textContent = `${ringing ? "rang" : "rings"} ${clock(t.endsAt)}`;
     const frac = t.durationSec > 0 ? Math.min(1, Math.max(0, left / t.durationSec)) : 0;
     el.querySelector(".t-bar").style.transform = `scaleX(${frac})`;
     // Keep sorted order, but only move a tile when needed: re-inserting it
@@ -667,7 +671,11 @@ function watchTiming(w) {
   return now >= w.nextAt ? "looking…" : `next look ${fmt((w.nextAt - now) / 1000)}`;
 }
 
-const clock = (at) => new Date(at - clockSkew).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+/** Kitchen clock time, e.g. "19:45". */
+function clock(at, withSeconds = false) {
+  const second = withSeconds ? "2-digit" : undefined;
+  return new Date(at).toLocaleTimeString("en-GB", { timeZone: kitchenTz, hour: "2-digit", minute: "2-digit", second });
+}
 
 function renderWatches() {
   const wrap = $("watches");
@@ -789,7 +797,7 @@ function showWatchPhotos() {
     const img = box.querySelector("img");
     if (img.getAttribute("src") !== photo.data) img.src = photo.data;
     img.hidden = false;
-    box.querySelector("span").textContent = `Photo from ${new Date(photo.at - clockSkew).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`;
+    box.querySelector("span").textContent = `Photo from ${clock(photo.at, true)}`;
   }
 }
 
@@ -1586,7 +1594,7 @@ async function captureFrame(reqId, region, wantLight, wantSmall) {
     const lit = light ? ` with the ${light}` : unlit ? " (no flash or torch on this camera)" : "";
     send({ type: "frame", reqId, data, small, width: w, height: h, source: `${still.source} ${fullW}x${fullH}${lit}, video ${$("eye-video").videoWidth}x${$("eye-video").videoHeight}`, lens: eye.label });
     setQuality(`${eye.label || "Camera"} · ${still.source.startsWith("photo") ? "Photo" : "Video frame"} ${fullW}×${fullH}`);
-    $("eye-status").textContent = `Claude looked at ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+    $("eye-status").textContent = `Claude looked at ${clock(serverNow())}`;
   } catch (err) {
     send({ type: "frame", reqId, error: err.message || "capture failed" });
   } finally {
