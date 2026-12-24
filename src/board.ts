@@ -49,7 +49,17 @@ export interface Timer {
   dismissed?: boolean;
   /** The alert raised when this timer ended. */
   alertId?: string;
+  /** What to time next, in order. The first starts when this timer is acknowledged. */
+  then?: FollowUp[];
 }
+
+export interface FollowUp {
+  label: string;
+  durationSec: number;
+}
+
+/** An acknowledged alert, with the follow-up timer that started because of it. */
+export type Acknowledged = Alert & { started?: Timer };
 
 export type AckBy = "board" | "claude" | "timer changed" | "newer alert";
 
@@ -356,16 +366,59 @@ export class Board extends EventEmitter {
   }
 
   /** Give endsAt as well when it has to ring at an exact clock time. */
-  addTimer(label: string, durationSec: number, endsAt = Date.now() + Math.round(durationSec) * 1000): Timer {
+  addTimer(
+    label: string,
+    durationSec: number,
+    endsAt = Date.now() + Math.round(durationSec) * 1000,
+    then: FollowUp[] = [],
+  ): Timer {
+    const timer = this.pushTimer(label, durationSec, endsAt, then);
+    this.commit();
+    return structuredClone(timer);
+  }
+
+  private pushTimer(label: string, durationSec: number, endsAt: number, then: FollowUp[]): Timer {
     const timer: Timer = {
       id: this.id("t"),
       label: label.trim() || "Timer",
       durationSec: Math.round(durationSec),
       endsAt,
+      then: then.length ? then : undefined,
     };
     this.state.timers.push(timer);
+    return timer;
+  }
+
+  /**
+   * Start a timer's follow-up, if it has one. The rest of the chain moves to
+   * the new timer, so a second tap finds nothing left to start.
+   */
+  private startFollowUp(timer: Timer): Timer | undefined {
+    const [next, ...rest] = timer.then ?? [];
+    if (!next) return undefined;
+    timer.then = undefined;
+    return this.pushTimer(next.label, next.durationSec, Date.now() + Math.round(next.durationSec) * 1000, rest);
+  }
+
+  /** The thing was done early: end this timer without ringing and start its follow-up now. */
+  nextTimer(ref: string | undefined, by: AckBy): { ended: Timer; started: Timer } {
+    const timer = ref === undefined ? this.onlyChain() : this.findTimer(ref);
+    const started = this.startFollowUp(timer);
+    if (!started) throw new Error(`Nothing follows "${timer.label}". Use cancel_timer to stop it.`);
+    this.settleAlert(timer, by);
+    this.state.timers = this.state.timers.filter((t) => t !== timer);
     this.commit();
-    return { ...timer };
+    return structuredClone({ ended: timer, started });
+  }
+
+  /** The one timer with a follow-up waiting: the ringing one, else the only one. */
+  private onlyChain(): Timer {
+    const chains = this.state.timers.filter((t) => t.then?.length);
+    const ringing = chains.filter((t) => t.endsAt <= Date.now());
+    const options = ringing.length ? ringing : chains;
+    if (options.length === 1) return options[0];
+    if (!options.length) throw new Error("No timer has a follow-up waiting.");
+    throw new Error(`Which one? ${options.map((t) => `${t.id} "${t.label}"`).join(", ")}`);
   }
 
   hasTimer(ref: string): boolean {
@@ -415,6 +468,7 @@ export class Board extends EventEmitter {
     if (!timer.alertId) this.raise(timer, now);
     this.settleAlert(timer, "board");
     timer.dismissed = true;
+    this.startFollowUp(timer);
     this.commit();
     return { ...timer };
   }
@@ -499,7 +553,7 @@ export class Board extends EventEmitter {
   }
 
   /** Acknowledge one alert (by alert id, timer or watch id, or label), or "all" of them. */
-  acknowledge(ref: string, by: AckBy): Alert[] {
+  acknowledge(ref: string, by: AckBy): Acknowledged[] {
     const open = this.alerts.filter((a) => !a.ackAt);
     const lower = ref.trim().toLowerCase();
     const one =
@@ -511,16 +565,19 @@ export class Board extends EventEmitter {
       if (lower === "all" || this.alerts.some((a) => a.id === lower || a.label.toLowerCase().includes(lower))) return [];
       throw new Error(`No alert "${ref}". Use get_board to see alerts.`);
     }
-    for (const a of hits) {
+    const done = hits.map((a): Acknowledged => {
       a.ackAt = Date.now();
       a.ackBy = by;
       const timer = this.state.timers.find((t) => t.alertId === a.id);
-      if (timer) timer.dismissed = true;
-    }
+      if (!timer) return { ...a };
+      timer.dismissed = true;
+      return structuredClone({ ...a, started: this.startFollowUp(timer) });
+    });
     this.commit();
-    return hits.map((a) => ({ ...a }));
+    return done;
   }
 
+  /** Stops a timer and drops whatever was to follow it. */
   cancelTimer(ref: string): Timer {
     const timer = this.findTimer(ref);
     this.settleAlert(timer, "timer changed");
@@ -570,7 +627,7 @@ export class Board extends EventEmitter {
       for (const t of this.state.timers) {
         const left = Math.round((t.endsAt - now) / 1000);
         const status = left > 0 ? `${formatDuration(left)} left, ${ringsAt(t.endsAt, now)}` : t.dismissed ? "finished" : "RINGING";
-        lines.push(`- ${t.id}: ${t.label}, ${status}`);
+        lines.push(`- ${t.id}: ${t.label}, ${status}${t.then ? `. ${followUpText(t.then)}` : ""}`);
       }
     }
     const alerts = this.alerts.filter((a) => !a.ackAt || a.firedAt > now - ALERT_SHOW_MS).slice(-10);
@@ -580,6 +637,11 @@ export class Board extends EventEmitter {
     }
     return lines.join("\n");
   }
+}
+
+/** e.g. `Then: "Smelts out" 3m, once acknowledged.` */
+export function followUpText(then: FollowUp[]): string {
+  return `Then: ${then.map((f) => `"${f.label}" ${formatDuration(f.durationSec)}`).join(", ")}, once acknowledged.`;
 }
 
 /** Short headline for a watch alert, e.g. "Stove: done". */
