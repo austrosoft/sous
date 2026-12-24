@@ -208,3 +208,13 @@ test("a timer can run the same again after small extensions", () => {
   assert.equal(again.setSec, 240);
   assert.ok(Math.abs(again.endsAt - Date.now() - 540_000) < 1000);
 });
+
+test("boards learn when the last photo was taken, never the photo itself", async () => {
+  const { watches, start, step } = setup([keep("Pale")]);
+  const { id } = start();
+  assert.equal(watches.forBoards()[0].photoAt, undefined);
+  await step(id);
+  const shown = watches.forBoards()[0];
+  assert.equal(shown.photoAt, watches.latestPhoto(id)?.capturedAt);
+  assert.doesNotMatch(JSON.stringify(shown), /full1|small1/);
+});
