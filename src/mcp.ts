@@ -2,10 +2,11 @@ import { McpServer, type RegisteredTool } from "@modelcontextprotocol/sdk/server
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { Board } from "./board.js";
-import { followUpText, formatDuration, ringingText, type Timer, alertTitle } from "./board.js";
+import { followUpText, ringingText, type Timer, alertTitle } from "./board.js";
 import type { Cameras } from "./cameras.js";
 import type { CameraGuard } from "./guard.js";
-import { clockTime, nextClockTime, ringsAt } from "./clock.js";
+import { clockTime, nextClockTime, pastMoment, ringsAt } from "./clock.js";
+import { formatDuration } from "./duration.js";
 import type { RecipeStore } from "./recipes.js";
 import { extractItems } from "./extract.js";
 import { describeWatch, type Watches } from "./watches.js";
@@ -25,7 +26,8 @@ The board is a web page the user glances at with wet hands. It shows the current
 - If a camera drops off mid-cook or its phone runs low, the board shows a quiet notice and the phone gets one push. get_board and list_cameras show it. Mention it when the user asks you to look or watch.
 - To keep an eye on something over time ("watch the onions", "check every minute for 5 minutes"), call start_watch instead of looking repeatedly. The server takes the photos, leaves a note on the board after every check, and rings when it is done or something looks wrong. It returns at once, so carry on talking. Call watch_status when the user asks how it is going, or after an alert.
 - The board has an animated sous chef called Sous, with a speech bubble. Sous reacts automatically when steps are ticked, added or timers ring. Use say to have Sous show a short, friendly line worth showing (a tip, encouragement, what to watch for), not to repeat the step. Lines are shown as Sous speaking, so write them in Sous's voice.
-- Recipes live in a git repo. Use list_recipes and get_recipe to load them. The user can also browse recipes on the board and tap "Cook this": get_board then shows a "Picked to cook next" recipe. When they say something like "I picked a recipe, let's cook", call get_board, read the picked recipe and call show_recipe with its path. Save new or changed recipes as drafts with save_recipe (they go to the work-in-progress folder) and only promote_recipe when the user is happy with it.`;
+- Recipes live in a git repo. Use list_recipes and get_recipe to load them. The user can also browse recipes on the board and tap "Cook this": get_board then shows a "Picked to cook next" recipe. When they say something like "I picked a recipe, let's cook", call get_board, read the picked recipe and call show_recipe with its path. Save new or changed recipes as drafts with save_recipe (they go to the work-in-progress folder) and only promote_recipe when the user is happy with it.
+- Sous keeps a cook log by itself: steps, timers, temperatures and watches with their real times. When the user says something worth keeping for next time ("hob at 8 took 12 minutes to char the onion"), add it with log_note. When saving a recipe after cooking, call get_cook_log first and write the real times into it, not the planned ones.`;
 
 const stepInput = z.object({
   text: z.string().min(1).describe("Short instruction, e.g. 'Dice 2 shallots finely'."),
@@ -514,6 +516,43 @@ export function createMcpServer({ board, cameras, guard, watches, recipes, publi
       inputSchema: { label: z.string().min(1) },
     },
     async ({ label }) => attempt(() => text(`Cleared "${board.clearTemp(label).label}".`)),
+  );
+
+  // ---- Cook log ----------------------------------------------------------
+
+  server.registerTool(
+    "log_note",
+    {
+      title: "Note in the cook log",
+      description: 'Write down something the user said while cooking that matters for next time, e.g. "hob at 8 took 12 min to char the onion".',
+      inputSchema: { text: z.string().trim().min(1).max(500) },
+    },
+    async ({ text: note }) =>
+      attempt(() => {
+        board.log({ kind: "note", text: note });
+        return text(`Noted at ${clockTime(Date.now())}.`);
+      }),
+  );
+
+  server.registerTool(
+    "get_cook_log",
+    {
+      title: "Read the cook log",
+      description:
+        "Timeline of what really happened while cooking, in kitchen time: recipes shown, steps ticked, timers, temperatures, camera watches and notes. Without since: the current cook, meaning everything since the last quiet spell of 4 hours or more. Kept for 90 days.",
+      inputSchema: {
+        since: z.string().optional().describe('Kitchen time: "19:30" (the last time the clock showed it), "2026-12-24" or "2026-12-24 19:30".'),
+        until: z.string().optional().describe("Same formats. Default now."),
+      },
+      annotations: readOnly,
+    },
+    async ({ since, until }) =>
+      attempt(() => {
+        const from = since ? pastMoment(since) : undefined;
+        const to = until ? pastMoment(until, { endOfDay: true }) : Date.now();
+        if (from !== undefined && from > to) throw new Error("since is later than until.");
+        return text(board.cookLog(from, to));
+      }),
   );
 
   // ---- Cameras -----------------------------------------------------------

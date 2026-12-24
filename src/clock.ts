@@ -47,3 +47,39 @@ export function nextClockTime(time: string, now = Date.now()): number {
 export function ringsAt(endsAt: number, now = Date.now()): string {
   return endsAt > now ? `rings at ${clockTime(endsAt)}` : "rings now";
 }
+
+const day = new Intl.DateTimeFormat("en-GB", { timeZone: KITCHEN_TZ, weekday: "short", day: "numeric", month: "short", year: "numeric" });
+
+/** e.g. "Thu, 24 Dec 2026" */
+export function kitchenDay(at: number): string {
+  return day.format(at);
+}
+
+const wall = new Intl.DateTimeFormat("sv-SE", { timeZone: KITCHEN_TZ, dateStyle: "short", timeStyle: "medium" });
+
+/** What the kitchen's calendar and clock say, read as if it were UTC. */
+const asUtc = (at: number) => Date.parse(`${wall.format(at).replace(" ", "T")}Z`);
+
+/** The moment a date and time like "2026-12-24T19:30" happens in the kitchen. */
+function kitchenMoment(local: string): number {
+  const wanted = Date.parse(`${local}:00Z`);
+  // Correct by the offset at the guess, twice, for guesses across a clock change.
+  if (Number.isNaN(wanted)) return NaN;
+  let at = wanted;
+  for (let i = 0; i < 2; i++) at += wanted - asUtc(at);
+  return at;
+}
+
+/**
+ * A past moment as people write it, in kitchen time: "19:30" (the last time the
+ * clock showed it), "2026-12-24" or "2026-12-24 19:30". A date alone means its
+ * start, or its end when endOfDay is set.
+ */
+export function pastMoment(text: string, { endOfDay = false, now = Date.now() } = {}): number {
+  const t = text.trim();
+  if (/^\d{1,2}:\d{2}$/.test(t)) return nextClockTime(t, now - 24 * 60 * MINUTE);
+  const m = /^(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}))?$/.exec(t);
+  const at = m ? kitchenMoment(`${m[1]}T${m[2] ?? (endOfDay ? "23:59" : "00:00")}`) : NaN;
+  if (Number.isNaN(at)) throw new Error(`"${text}" is not a time. Use "19:30", "2026-12-24" or "2026-12-24 19:30".`);
+  return m && !m[2] && endOfDay ? at + MINUTE - 1 : at;
+}

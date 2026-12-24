@@ -8,6 +8,7 @@ A cooking companion for Claude. Sous gives Claude a **shared kitchen board** you
 - **Timers:** set them on the board or by voice through Claude. They run on the server and are saved, so they survive a closed board or a restart. When one ends, every open board rings until someone taps **Got it**, and your phone gets a push (repeated once after 60 seconds).
 - **Temperatures:** read out the probe ("fish is at 122") and the board shows the reading, the target and when it should get there, based on the last few minutes. Tap the card to type a reading. It rings once when the target is reached.
 - **Watching (optional):** say "watch the onions every minute for 5 minutes". The server takes a photo at each interval, compares it with the first and previous ones using a Claude vision model, and leaves a note on the board. Done rings a soft "bing bing"; trouble rings the loud alarm.
+- **Cook log:** Sous writes down what really happened: steps, timers, temperatures, camera checks and notes, with kitchen times. Claude uses it to put real timings in the recipe afterwards. Kept for 90 days, without photos.
 - **Recipes (optional):** Claude reads Markdown recipes from a GitHub repository, saves drafts to a `wip/` folder, and promotes them when you're happy with them. On the board, **📖 Recipes** lists everything in the repository (drafts first, then by last made, with the verdict from the recipes README) and shows each one in full. **Cook this** marks a recipe as picked; say "I picked a recipe, let's cook" and Claude turns it into steps.
 
 It's a single Node server that hosts an MCP endpoint (for Claude), the web page, and a WebSocket that keeps screens in sync.
@@ -33,7 +34,7 @@ See [`.env.example`](.env.example).
 | `SOUS_TOKEN` | yes | Shared secret (6+ characters, longer is safer) for the board, cameras and MCP endpoint. After 10 wrong tries, an address is locked out for 15 minutes |
 | `PORT` | no | Defaults to 3000 |
 | `PUBLIC_URL` | no | Board URL shown to Claude. On Railway it comes from `RAILWAY_PUBLIC_DOMAIN` |
-| `DATA_DIR` | no | Keeps the board (`board.json`) and timers and alerts (`sous.db`, SQLite) across restarts |
+| `DATA_DIR` | no | Keeps the board (`board.json`) and timers, alerts and the cook log (`sous.db`, SQLite) across restarts |
 | `KITCHEN_TZ` | no | Time zone for every clock time Sous writes, default `Europe/Zurich` |
 | `NOTIFY_URL` | no | Phone push when a timer ends: an [ntfy](https://ntfy.sh) topic URL, or any webhook that takes a text body. Use a long random topic, since anyone who knows a public topic can read it |
 | `NOTIFY_TOKEN` | no | Sent as `Authorization: Bearer …`, for a protected ntfy topic |
@@ -81,6 +82,7 @@ The token in the path is the authentication, so treat this URL like a password. 
 | `start_watch` | Watches something through an eye: checks at an interval, leaves a note on the board each time, and rings when it is done, looks wrong, can't be seen or time runs out |
 | `watch_status` | Latest verdict, history and latest photo of a watch |
 | `stop_watch` | Stops a watch, or all of them, and clears it off the board |
+| `log_note` / `get_cook_log` | Adds a note to the cook log, or reads the timeline: the current cook (since the last gap of 4 hours or more), or from `since` to `until` |
 | `tick_items` | Ticks ingredients and tools off by name |
 | `list_recipes` / `get_recipe` | Finds (with a loose search) and reads recipes in the repository |
 | `save_recipe` | Commits a recipe, to `wip/` by default |
@@ -133,7 +135,7 @@ npm test          # unit and integration tests
 npm run typecheck
 ```
 
-`src/board.ts` is the board state, `src/clock.ts` handles kitchen clock times, `src/store.ts` saves timers and alerts, `src/alarms.ts` raises alerts and sends pushes through `src/notify.ts`, `src/cameras.ts` is the eye registry and on-demand capture, `src/temps.ts` estimates when a temperature reaches its target, `src/guard.ts` warns when an eye drops off or runs low, `src/watches.ts` runs camera watches with `src/vision.ts` judging each photo, `src/recipes.ts` is the GitHub-backed recipe store, `src/mcp.ts` holds the MCP tools, and `src/index.ts` is the HTTP, WebSocket and auth layer. The UI is plain HTML, CSS and JS in `public/` with no build step.
+`src/board.ts` is the board state, `src/clock.ts` handles kitchen clock times, `src/store.ts` saves timers and alerts, `src/alarms.ts` raises alerts and sends pushes through `src/notify.ts`, `src/cameras.ts` is the eye registry and on-demand capture, `src/temps.ts` estimates when a temperature reaches its target, `src/cooklog.ts` words the cook log, `src/guard.ts` warns when an eye drops off or runs low, `src/watches.ts` runs camera watches with `src/vision.ts` judging each photo, `src/recipes.ts` is the GitHub-backed recipe store, `src/mcp.ts` holds the MCP tools, and `src/index.ts` is the HTTP, WebSocket and auth layer. The UI is plain HTML, CSS and JS in `public/` with no build step.
 
 ## License
 
