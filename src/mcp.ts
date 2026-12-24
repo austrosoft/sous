@@ -13,7 +13,7 @@ The board is a web page the user glances at with wet hands. It shows the current
 - When a recipe is chosen, call show_recipe with short steps split into "prep" (mise en place) and "cook". Keep each step's text under about 60 characters and put the cue (time, heat, what to look for) in detail. Always include the full ingredient list (with amounts) and the tools needed (pans, trays, thermometer, etc.), so the user can gather everything before starting.
 - When the user says they finished something, call complete_step. Call get_board if you are unsure where they are; they may have ticked steps on the screen themselves.
 - Set timers with set_timer whenever a step has a duration, and tell the user out loud. Timers run on the server, so they keep going if this conversation drops.
-- When a timer ends, every open board rings and the user's phone gets a push until someone acknowledges it. After a break or reconnect, call get_board: it lists running timers and alerts that fired, and whether they were acknowledged. If one is not, tell the user. When they say they heard it ("got it", "I'm on it"), call acknowledge_alert.
+- When a timer ends, every open board rings and the user's phone gets a push until someone acknowledges it. After a break or reconnect, call get_board: it lists running timers and alerts that fired, and whether they were acknowledged. If one is not, tell the user. When they say they heard it ("got it", "I'm on it") or want it gone ("dismiss it", "close that"), call acknowledge_alert straight away, without asking which one. Everything on the board can be cleared by voice: acknowledge_alert for anything ringing or popped up, cancel_timer, stop_watch, clear_board.
 - When the user asks you to look ("check Stove", "how does this look?"), call look and judge from the picture. For fine detail, look again with a region to zoom in at full resolution. If it is too dark, look again with light on. Pictures are taken on demand and not stored.
 - To keep an eye on something over time ("watch the onions", "check every minute for 5 minutes"), call start_watch instead of looking repeatedly. The server takes the photos, leaves a note on the board after every check, and rings when it is done or something looks wrong. It returns at once, so carry on talking. Call watch_status when the user asks how it is going, or after an alert.
 - The board has an animated sous chef called Sous, with a speech bubble. Sous reacts automatically when steps are ticked, added or timers ring. Use say to have Sous show a short, friendly line worth showing (a tip, encouragement, what to watch for), not to repeat the step. Lines are shown as Sous speaking, so write them in Sous's voice.
@@ -81,11 +81,13 @@ export interface Deps {
   watches: Watches;
   recipes?: RecipeStore;
   publicUrl?: string;
+  /** Closes any panel or recipe left open on the boards. */
+  closePanels?: () => void;
   /** Whether timer alerts are also pushed to a phone. */
   pushEnabled?: boolean;
 }
 
-export function createMcpServer({ board, cameras, watches, recipes, publicUrl, pushEnabled }: Deps): McpServer {
+export function createMcpServer({ board, cameras, watches, recipes, publicUrl, closePanels, pushEnabled }: Deps): McpServer {
   const server = new McpServer({ name: "sous", version: "0.1.0" }, { instructions: INSTRUCTIONS });
   const readOnly = { readOnlyHint: true, openWorldHint: false };
 
@@ -263,6 +265,26 @@ export function createMcpServer({ board, cameras, watches, recipes, publicUrl, p
   );
 
   server.registerTool(
+    "tick_items",
+    {
+      title: "Tick ingredients or tools",
+      description: "Tick off (or untick) ingredients and tools on the board as the user gathers them.",
+      inputSchema: {
+        items: z.array(z.string().min(1)).min(1).describe('Names as on the board, e.g. ["sugar", "spatula"], or ["all"].'),
+        have: z.boolean().default(true).describe("false to untick."),
+      },
+    },
+    async ({ items, have }) =>
+      attempt(() => {
+        const { ticked, missing } = board.setHaveByName(items, have);
+        const lines = [];
+        if (ticked.length) lines.push(`${have ? "Ticked" : "Unticked"}: ${ticked.join(", ")}.`);
+        if (missing.length) lines.push(`Not on the board: ${missing.join(", ")}.`);
+        return text(lines.join("\n") || "There are no ingredients or tools on the board.");
+      }),
+  );
+
+  server.registerTool(
     "clear_board",
     { title: "Clear board", description: "Remove the recipe and all steps. Timers are kept." },
     async () =>
@@ -331,7 +353,7 @@ export function createMcpServer({ board, cameras, watches, recipes, publicUrl, p
     {
       title: "Acknowledge alert",
       description:
-        "Stop a ringing alert (timer or camera watch) on every board and cancel the repeat phone push. Only call it once the user has clearly heard it.",
+        "Dismiss what is on the board: stops ringing alerts (timer or camera watch) on every board, clears finished watches and cancels the repeat phone push. If nothing is ringing, closes any panel or recipe left open on the boards. Call it when the user has heard the alert or asks to dismiss, close or clear it.",
       inputSchema: {
         alert: z.string().default("all").describe('Alert id like "a3", the timer\'s label, the watch id, or "all".'),
       },
@@ -339,7 +361,9 @@ export function createMcpServer({ board, cameras, watches, recipes, publicUrl, p
     async ({ alert }) =>
       attempt(() => {
         const done = board.acknowledge(alert, "claude");
-        return text(done.length ? `Acknowledged: ${done.map((a) => (a.watchId ? watchAlertTitle(a) : a.label)).join(", ")}.` : "Nothing is ringing.");
+        if (done.length) return text(`Dismissed: ${done.map((a) => (a.watchId ? watchAlertTitle(a) : a.label)).join(", ")}.`);
+        closePanels?.();
+        return text("Nothing is ringing. Closed any open panel on the boards.");
       }),
   );
 
@@ -480,13 +504,15 @@ export function createMcpServer({ board, cameras, watches, recipes, publicUrl, p
     "stop_watch",
     {
       title: "Stop watch",
-      description: "Stop a camera watch and silence anything it has ringing.",
-      inputSchema: { watch_id: z.string() },
+      description: "Stop a camera watch, silence anything it has ringing and clear it off the board. Without watch_id: every running watch.",
+      inputSchema: { watch_id: z.string().optional().describe('e.g. "w2"') },
     },
     async ({ watch_id }) =>
       attempt(() => {
-        const w = watches.stop(watch_id, "claude");
-        return text(`Stopped ${w.id} on ${w.camera} (checks done: ${w.notes.length}).`);
+        const ids = watch_id ? [watch_id] : watches.forBoards().map((w) => w.id);
+        if (!ids.length) return text("Nothing is being watched.");
+        const stopped = ids.map((id) => watches.stop(id, "claude"));
+        return text(stopped.map((w) => `Stopped ${w.id} on ${w.camera} (checks done: ${w.notes.length}).`).join("\n"));
       }),
   );
 

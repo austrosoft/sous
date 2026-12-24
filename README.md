@@ -70,12 +70,13 @@ The token in the path is the authentication, so treat this URL like a password. 
 | `add_steps` / `edit_step` / `remove_step` | Changes the plan mid-cook |
 | `clear_board` | Empties the board |
 | `set_timer` / `adjust_timer` / `cancel_timer` | Manages timers |
-| `acknowledge_alert` | Stops a ringing timer on every board and cancels the repeat push |
+| `acknowledge_alert` | Dismisses whatever is ringing (timer or watch) on every board and cancels the repeat push. With nothing ringing, closes panels left open |
 | `list_cameras` | Lists the connected eyes |
 | `look` | Takes one full-resolution photo with an eye and returns it to Claude; `region` zooms into part of the frame at native resolution, `light` turns on the torch or flash for that one shot |
 | `start_watch` | Watches something through an eye: checks at an interval, leaves a note on the board each time, and rings when it is done, looks wrong, can't be seen or time runs out |
 | `watch_status` | Latest verdict, history and latest photo of a watch |
-| `stop_watch` | Stops a watch |
+| `stop_watch` | Stops a watch, or all of them, and clears it off the board |
+| `tick_items` | Ticks ingredients and tools off by name |
 | `list_recipes` / `get_recipe` | Finds (with a loose search) and reads recipes in the repository |
 | `save_recipe` | Commits a recipe, to `wip/` by default |
 | `promote_recipe` | Moves a draft out of `wip/` |

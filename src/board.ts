@@ -245,6 +245,23 @@ export class Board extends EventEmitter {
     return { ...item };
   }
 
+  /** Tick ingredients and tools by name, as spoken: exact name first, then a partial match. */
+  setHaveByName(names: string[], have: boolean): { ticked: string[]; missing: string[] } {
+    const items = [...(this.state.ingredients ?? []), ...(this.state.tools ?? [])];
+    const hits = new Set<Item>();
+    const missing: string[] = [];
+    for (const name of names) {
+      const n = name.trim().toLowerCase();
+      const exact = items.filter((i) => n === "all" || i.text.toLowerCase() === n);
+      const found = exact.length ? exact : items.filter((i) => n && i.text.toLowerCase().includes(n));
+      if (!found.length && n !== "all") missing.push(name);
+      for (const i of found) hits.add(i);
+    }
+    for (const i of hits) i.have = have;
+    if (hits.size) this.commit();
+    return { ticked: [...hits].map((i) => i.text), missing };
+  }
+
   private makeItem(i: ItemInput): Item {
     return {
       id: this.id("i"),
