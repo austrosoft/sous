@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { Board } from "./board.js";
 import { followUpText, formatDuration, ringingText, type Timer, alertTitle } from "./board.js";
 import type { Cameras } from "./cameras.js";
+import type { CameraGuard } from "./guard.js";
 import { clockTime, nextClockTime, ringsAt } from "./clock.js";
 import type { RecipeStore } from "./recipes.js";
 import { extractItems } from "./extract.js";
@@ -21,6 +22,7 @@ The board is a web page the user glances at with wet hands. It shows the current
 - When a timer ends, every open board rings and the user's phone gets a push until someone acknowledges it. After a break or reconnect, call get_board: it lists running timers and alerts that fired, and whether they were acknowledged. If one is not, tell the user. When they say they heard it ("got it", "I'm on it") or want it gone ("dismiss it", "close that"), call acknowledge_alert straight away, without asking which one. When it isn't done yet ("extend it", "another 5 minutes"), call adjust_timer, which also extends camera watches. Everything on the board can be cleared by voice: acknowledge_alert for anything ringing or popped up, cancel_timer, stop_watch, clear_board.
 - When the user reads out a temperature ("fish is at 122"), call log_temp every time, with the target the first time. From the third reading it estimates when the target is reached: pass that range on instead of working out your own. It rings when a reading reaches the target. clear_temp takes it off the board.
 - When the user asks you to look ("check Stove", "how does this look?"), call look and judge from the picture. For fine detail, look again with a region to zoom in at full resolution. If it is too dark, look again with light on. Pictures are taken on demand and not stored.
+- If a camera drops off mid-cook or its phone runs low, the board shows a quiet notice and the phone gets one push. get_board and list_cameras show it. Mention it when the user asks you to look or watch.
 - To keep an eye on something over time ("watch the onions", "check every minute for 5 minutes"), call start_watch instead of looking repeatedly. The server takes the photos, leaves a note on the board after every check, and rings when it is done or something looks wrong. It returns at once, so carry on talking. Call watch_status when the user asks how it is going, or after an alert.
 - The board has an animated sous chef called Sous, with a speech bubble. Sous reacts automatically when steps are ticked, added or timers ring. Use say to have Sous show a short, friendly line worth showing (a tip, encouragement, what to watch for), not to repeat the step. Lines are shown as Sous speaking, so write them in Sous's voice.
 - Recipes live in a git repo. Use list_recipes and get_recipe to load them. The user can also browse recipes on the board and tap "Cook this": get_board then shows a "Picked to cook next" recipe. When they say something like "I picked a recipe, let's cook", call get_board, read the picked recipe and call show_recipe with its path. Save new or changed recipes as drafts with save_recipe (they go to the work-in-progress folder) and only promote_recipe when the user is happy with it.`;
@@ -112,6 +114,7 @@ type ToolRun = (...args: unknown[]) => CallToolResult | Promise<CallToolResult>;
 export interface Deps {
   board: Board;
   cameras: Cameras;
+  guard?: CameraGuard;
   watches: Watches;
   recipes?: RecipeStore;
   publicUrl?: string;
@@ -121,7 +124,7 @@ export interface Deps {
   pushEnabled?: boolean;
 }
 
-export function createMcpServer({ board, cameras, watches, recipes, publicUrl, closePanels, pushEnabled }: Deps): McpServer {
+export function createMcpServer({ board, cameras, guard, watches, recipes, publicUrl, closePanels, pushEnabled }: Deps): McpServer {
   const server = new McpServer({ name: "sous", version: "0.1.0" }, { instructions: INSTRUCTIONS });
   const readOnly = { readOnlyHint: true, openWorldHint: false };
 
@@ -464,13 +467,17 @@ export function createMcpServer({ board, cameras, watches, recipes, publicUrl, c
     {
       title: "Acknowledge alert",
       description:
-        "Dismiss what is on the board: stops ringing alerts (timer, temperature or camera watch) on every board, clears finished watches and cancels the repeat phone push. If the timer has a follow-up, this starts it, and the reply says so. If nothing is ringing, closes any panel or recipe left open on the boards. Call it when the user has heard the alert or asks to dismiss, close or clear it.",
+        "Dismiss what is on the board: stops ringing alerts (timer, temperature or camera watch) on every board, clears finished watches and camera notices, and cancels the repeat phone push. If the timer has a follow-up, this starts it, and the reply says so. If nothing is ringing, closes any panel or recipe left open on the boards. Call it when the user has heard the alert or asks to dismiss, close or clear it.",
       inputSchema: {
-        alert: z.string().default("all").describe('Alert id like "a3", the timer\'s label, the watch id, or "all".'),
+        alert: z.string().default("all").describe('Alert id like "a3", the timer\'s label, the watch id, a camera name, or "all".'),
       },
     },
     async ({ alert }) =>
       attempt(() => {
+        const notices = board.dismissNotices(alert);
+        if (notices.length && (alert !== "all" || !board.unacknowledged().length)) {
+          return text(`Dismissed: ${notices.map((n) => n.text).join(", ")}.`);
+        }
         const done = board.acknowledge(alert, "claude");
         if (done.length) {
           const names = done.map((a) => alertTitle(a)).join(", ");
@@ -515,13 +522,18 @@ export function createMcpServer({ board, cameras, watches, recipes, publicUrl, c
     "list_cameras",
     {
       title: "List cameras",
-      description: "List the camera eyes that are connected right now.",
+      description: "List the camera eyes that are connected right now, and any that dropped off in the last hour.",
       annotations: readOnly,
     },
     async () => {
       const list = cameras.list();
-      if (!list.length) return text('No cameras connected. On a spare phone, open the Sous page and tap Eye.');
-      return text(`Connected cameras: ${list.map((c) => c.name).join(", ")}`);
+      const lost = (guard?.lostLately() ?? []).map(
+        (c) => `Lost: ${c.name}, at ${clockTime(c.lostAt)} (${formatDuration((Date.now() - c.lostAt) / 1000)} ago).`,
+      );
+      const now = list.length
+        ? `Connected cameras: ${list.map((c) => c.name).join(", ")}`
+        : "No cameras connected. On a spare phone, open the Sous page and tap Eye.";
+      return text([now, ...lost].join("\n"));
     },
   );
 

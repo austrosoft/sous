@@ -28,6 +28,8 @@ interface Eye {
   id: string;
   name: string;
   socket: WebSocket;
+  /** Random per page load, so a reconnect is recognised before the old connection is known to be dead. */
+  device?: string;
   connectedAt: number;
 }
 
@@ -46,19 +48,36 @@ export class Cameras {
   private eyes = new Map<string, Eye>();
   private pending = new Map<string, Pending>();
   onChange: () => void = () => {};
+  onConnected: (name: string) => void = () => {};
+  onLeft: (name: string, onPurpose: boolean) => void = () => {};
 
   constructor(private readonly timeoutMs = 15_000) {}
 
-  register(socket: WebSocket, requestedName: string): Eye {
+  register(socket: WebSocket, requestedName: string, device?: string): Eye {
+    const before = device && [...this.eyes.values()].find((e) => e.device === device);
+    if (before) {
+      this.remove(before.id);
+      if (before.socket !== socket) before.socket.terminate();
+    }
     const name = this.uniqueName(requestedName.trim() || this.defaultName());
-    const eye: Eye = { id: randomUUID(), name, socket, connectedAt: Date.now() };
+    const eye: Eye = { id: randomUUID(), name, socket, device, connectedAt: Date.now() };
     this.eyes.set(eye.id, eye);
+    this.onConnected(name);
     this.onChange();
     return eye;
   }
 
-  unregister(id: string): void {
-    if (!this.eyes.delete(id)) return;
+  /** The eye was turned off on purpose, or its connection dropped. */
+  unregister(id: string, onPurpose: boolean): void {
+    const eye = this.remove(id);
+    if (!eye) return;
+    this.onLeft(eye.name, onPurpose);
+    this.onChange();
+  }
+
+  private remove(id: string): Eye | undefined {
+    const eye = this.eyes.get(id);
+    this.eyes.delete(id);
     for (const [reqId, p] of this.pending) {
       if (p.eyeId === id) {
         clearTimeout(p.timer);
@@ -66,13 +85,18 @@ export class Cameras {
         this.pending.delete(reqId);
       }
     }
-    this.onChange();
+    return eye;
   }
 
   rename(id: string, name: string): string | undefined {
     const eye = this.eyes.get(id);
     if (!eye) return undefined;
+    const before = eye.name;
     eye.name = this.uniqueName(name.trim() || eye.name, id);
+    if (eye.name !== before) {
+      this.onLeft(before, true);
+      this.onConnected(eye.name);
+    }
     this.onChange();
     return eye.name;
   }

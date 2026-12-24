@@ -96,6 +96,16 @@ export interface Alert {
   ackBy?: AckBy;
 }
 
+/** Something worth knowing about a camera that doesn't need the alarm. Stays until it is solved or dismissed. */
+export interface Notice {
+  id: string;
+  kind: "gone" | "battery";
+  /** The camera's name in lower case. */
+  camera: string;
+  text: string;
+  at: number;
+}
+
 export interface BoardState {
   title: string | null;
   recipePath: string | null;
@@ -106,6 +116,8 @@ export interface BoardState {
   timers: Timer[];
   /** Watch and temperature alerts still ringing, for the screens. Timers carry their own state. */
   alerts?: Alert[];
+  /** Quiet camera warnings, for the screens. */
+  notices?: Notice[];
   /** Temperatures being followed, for the screens. */
   temps?: TempCard[];
   /** A short line from the sous chef, shown in its speech bubble. */
@@ -122,6 +134,7 @@ export interface StepInput {
 }
 
 const ALERT_KEEP_MS = 7 * 24 * 3600_000;
+const NOTICE_KEEP_MS = 4 * 3600_000;
 const ALERT_SHOW_MS = 12 * 3600_000;
 /** A screen's clock can run slightly ahead, so accept "Got it" this much early. */
 const EARLY_ACK_MS = 3000;
@@ -141,6 +154,7 @@ export class Board extends EventEmitter {
   private state: BoardState;
   private alerts: Alert[] = [];
   private probes: Probe[] = [];
+  private notices: Notice[] = [];
   private nextId = 1;
   private nextAlertId = 1;
 
@@ -162,6 +176,7 @@ export class Board extends EventEmitter {
     const saved = this.store.load();
     this.alerts = saved.alerts;
     this.probes = saved.probes;
+    this.notices = saved.notices;
     // Boards saved before the database existed kept their timers in the JSON file.
     const old = (this.state.timers ?? []).filter((t) => !saved.timers.some((s) => s.id === t.id));
     this.state.timers = [...saved.timers, ...old];
@@ -178,6 +193,7 @@ export class Board extends EventEmitter {
       ...this.state,
       alerts: this.alerts.filter((a) => !a.timerId && !a.ackAt),
       temps: this.probes.map(tempCard),
+      notices: this.notices,
     });
   }
 
@@ -201,13 +217,14 @@ export class Board extends EventEmitter {
     this.state.timers = this.state.timers.filter((t) => !(t.dismissed && t.endsAt < now - 60_000));
     this.alerts = this.alerts.filter((a) => !a.ackAt || a.firedAt > now - ALERT_KEEP_MS);
     this.probes = this.probes.filter((p) => p.readings.at(-1)!.at > now - PROBE_KEEP_MS);
+    this.notices = this.notices.filter((n) => n.at > now - NOTICE_KEEP_MS);
     this.save();
     this.emit("change", this.snapshot);
   }
 
   private save(): void {
     try {
-      this.store.save(this.state.timers, this.alerts, this.probes);
+      this.store.save(this.state.timers, this.alerts, this.probes, this.notices);
     } catch (err) {
       console.error("Could not save timers:", err);
     }
@@ -510,6 +527,51 @@ export class Board extends EventEmitter {
     }
   }
 
+  // ---- Camera notices ------------------------------------------------------
+
+  /** Whether anything is under way: open steps, or a timer running or ringing. */
+  isCooking(): boolean {
+    return Boolean(this.currentStep()) || this.state.timers.some((t) => !t.dismissed);
+  }
+
+  /** Whether a watch on this camera has said it can't see any more. */
+  watchLostSince(camera: string, since: number): boolean {
+    return this.alerts.some((a) => a.kind === "lost" && a.firedAt >= since && a.label.toLowerCase() === camera.toLowerCase());
+  }
+
+  addNotice(kind: Notice["kind"], camera: string, text: string): void {
+    this.notices = this.notices.filter((n) => n.kind !== kind || n.camera !== camera);
+    this.notices.push({ id: `n${Date.now()}-${kind}-${camera}`, kind, camera, text, at: Date.now() });
+    this.commit();
+  }
+
+  /** Change a notice that is still showing. One that was dismissed stays away. */
+  updateNotice(kind: Notice["kind"], camera: string, text: string): void {
+    const notice = this.notices.find((n) => n.kind === kind && n.camera === camera);
+    if (!notice || notice.text === text) return;
+    notice.text = text;
+    this.commit();
+  }
+
+  clearNotice(kind: Notice["kind"], camera: string): void {
+    this.dropNotices((n) => n.kind === kind && n.camera === camera);
+  }
+
+  /** By id or camera name, or "all" of them. */
+  dismissNotices(ref: string): Notice[] {
+    const lower = ref.trim().toLowerCase();
+    return this.dropNotices((n) => lower === "all" || n.id === ref || n.camera === lower);
+  }
+
+  private dropNotices(match: (n: Notice) => boolean): Notice[] {
+    const dropped = this.notices.filter(match);
+    if (dropped.length) {
+      this.notices = this.notices.filter((n) => !dropped.includes(n));
+      this.commit();
+    }
+    return dropped;
+  }
+
   // ---- Temperatures --------------------------------------------------------
 
   /**
@@ -730,6 +792,7 @@ export class Board extends EventEmitter {
         lines.push(`- ${t.id}: ${t.label}, ${status}${t.then ? `. ${followUpText(t.then)}` : ""}`);
       }
     }
+    if (this.notices.length) lines.push("", ...this.notices.map((n) => `${n.text} (since ${clockTime(n.at)}).`));
     if (this.probes.length) {
       lines.push("", "Temperatures:");
       for (const p of this.probes) {

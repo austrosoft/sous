@@ -8,6 +8,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { Alarms } from "./alarms.js";
 import { Board } from "./board.js";
 import { Cameras } from "./cameras.js";
+import { CameraGuard } from "./guard.js";
 import { KITCHEN_TZ } from "./clock.js";
 import { createMcpServer, fillMissingItems } from "./mcp.js";
 import { createNotifier } from "./notify.js";
@@ -62,6 +63,14 @@ const recipes = env.RECIPES_REPO
       wipDir: env.RECIPES_WIP_DIR || "wip",
     })
   : undefined;
+const guard = new CameraGuard(
+  board,
+  store,
+  () => board.isCooking() || watches.forBoards().some((w) => w.status === "active"),
+  notify,
+);
+cameras.onConnected = (name) => guard.connected(name);
+cameras.onLeft = (name, onPurpose) => guard.left(name, onPurpose);
 // A board that went up before ingredient lists existed gets them from the recipe file.
 void fillMissingItems(board, recipes);
 
@@ -115,7 +124,7 @@ app.get("/health", (_req, res) => {
 // path: https://host/mcp/<token>. A Bearer header on /mcp also works.
 
 async function handleMcp(req: Request, res: Response) {
-  const server = createMcpServer({ board, cameras, watches, recipes, publicUrl: PUBLIC_URL, closePanels, pushEnabled: !!notify });
+  const server = createMcpServer({ board, cameras, guard, watches, recipes, publicUrl: PUBLIC_URL, closePanels, pushEnabled: !!notify });
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   res.on("close", () => {
     void transport.close();
@@ -132,10 +141,13 @@ async function handleMcp(req: Request, res: Response) {
   }
 }
 
-function mcpAuth(req: Request, res: Response): boolean {
+function bearerOf(req: Request): string | undefined {
   const header = req.headers.authorization;
-  const bearer = header?.startsWith("Bearer ") ? header.slice(7) : undefined;
-  const result = authorize(req.ip ?? "?", req.params.token, bearer);
+  return header?.startsWith("Bearer ") ? header.slice(7) : undefined;
+}
+
+function mcpAuth(req: Request, res: Response): boolean {
+  const result = authorize(req.ip ?? "?", req.params.token, bearerOf(req));
   if (result === "ok") return true;
   const locked = result === "locked";
   res
@@ -154,6 +166,29 @@ for (const path of ["/mcp", "/mcp/:token"]) {
     res.status(405).set("Allow", "POST").json({ jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed" }, id: null });
   });
 }
+
+// ---- Battery reports --------------------------------------------------------
+// Safari can't read the battery, so an iPhone or iPad sends it from Shortcuts.
+
+app.post(
+  "/api/eye-battery",
+  (req, res, next) => {
+    const result = authorize(req.ip ?? "?", bearerOf(req));
+    if (result === "ok") return next();
+    res.status(result === "locked" ? 429 : 401).json({ error: result === "locked" ? "Too many attempts" : "Unauthorized" });
+  },
+  express.json({ limit: "2kb" }),
+  (req, res) => {
+    const { camera, level } = (req.body ?? {}) as { camera?: unknown; level?: unknown };
+    // Shortcuts may send the level as text, with or without a percent sign.
+    const percent = level === undefined || level === null || level === "" ? NaN : Number(String(level).replace(/\s*%$/, ""));
+    try {
+      res.json({ ok: true, warned: guard.battery(String(camera ?? ""), percent) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  },
+);
 
 // ---- Web UI ---------------------------------------------------------------
 // The page itself holds no data; everything comes over the authenticated
@@ -213,6 +248,7 @@ type Action =
   | { action: "cancelTimer"; timer: string }
   | { action: "nextTimer"; timer: string }
   | { action: "ackAlert"; alert: string }
+  | { action: "dismissNotice"; notice: string }
   | { action: "logTemp"; temp: string; value: number }
   | { action: "clearTemp"; temp: string }
   | { action: "extendTimer"; timer: string; seconds?: number }
@@ -258,6 +294,9 @@ function applyAction(a: Action): void {
       break;
     case "ackAlert":
       board.acknowledge(String(a.alert), "board");
+      break;
+    case "dismissNotice":
+      board.dismissNotices(String(a.notice));
       break;
     case "logTemp":
       board.logTemp(String(a.temp), Number(a.value));
@@ -314,6 +353,7 @@ wss.on("connection", (ws, req) => {
     return;
   }
   let eyeId: string | undefined;
+  let eyeName = "";
   let alive = true;
   ws.on("pong", () => (alive = true));
   const ping = setInterval(() => {
@@ -338,21 +378,26 @@ wss.on("connection", (ws, req) => {
           applyAction(msg as unknown as Action);
           break;
         case "becomeEye": {
-          if (eyeId) cameras.unregister(eyeId);
-          const eye = cameras.register(ws, String(msg.name ?? ""));
+          if (eyeId) cameras.unregister(eyeId, true);
+          const eye = cameras.register(ws, String(msg.name ?? ""), typeof msg.device === "string" ? msg.device : undefined);
           eyeId = eye.id;
+          eyeName = eye.name;
           ws.send(JSON.stringify({ type: "eye", name: eye.name }));
           break;
         }
         case "renameEye":
           if (eyeId) {
             const name = cameras.rename(eyeId, String(msg.name ?? ""));
+            eyeName = name ?? eyeName;
             ws.send(JSON.stringify({ type: "eye", name }));
           }
           break;
         case "stopEye":
-          if (eyeId) cameras.unregister(eyeId);
+          if (eyeId) cameras.unregister(eyeId, true);
           eyeId = undefined;
+          break;
+        case "battery":
+          if (eyeId) guard.battery(eyeName, Number(msg.level), !!msg.charging);
           break;
         case "frame":
           if (eyeId) cameras.deliver(eyeId, msg);
@@ -380,12 +425,13 @@ wss.on("connection", (ws, req) => {
   ws.on("close", () => {
     clearInterval(ping);
     clients.delete(ws);
-    if (eyeId) cameras.unregister(eyeId);
+    if (eyeId) cameras.unregister(eyeId, false);
   });
 });
 
 new Alarms(board, notify).start();
 watches.run();
+guard.run();
 
 http.listen(PORT, () => {
   console.log(`Sous listening on :${PORT}`);
