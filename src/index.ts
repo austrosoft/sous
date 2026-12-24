@@ -343,6 +343,16 @@ wss.on("connection", (ws, req) => {
         case "frame":
           if (eyeId) cameras.deliver(eyeId, msg);
           break;
+        // The last photo a watch took, for the screen that asks. Only the latest exists, in memory.
+        case "getWatchPhoto": {
+          const id = String(msg.watch ?? "");
+          const photo = watches.latestPhoto(id);
+          if (photo) {
+            const data = `data:${photo.mimeType};base64,${photo.small ?? photo.data}`;
+            ws.send(JSON.stringify({ type: "watchPhoto", watch: id, at: photo.capturedAt, data }));
+          }
+          break;
+        }
         case "listRecipes":
         case "getRecipe":
           void recipeRequest(ws, msg);
