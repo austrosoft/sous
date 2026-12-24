@@ -5,10 +5,13 @@ import { fileURLToPath } from "node:url";
 import express, { type Request, type Response } from "express";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { WebSocketServer, type WebSocket } from "ws";
+import { Alarms } from "./alarms.js";
 import { Board } from "./board.js";
 import { Cameras } from "./cameras.js";
 import { createMcpServer, fillMissingItems } from "./mcp.js";
+import { createNotifier } from "./notify.js";
 import { RecipeStore } from "./recipes.js";
+import { Store } from "./store.js";
 
 const env = process.env;
 const PORT = Number(env.PORT ?? 3000);
@@ -23,7 +26,21 @@ if (TOKEN.length < 16) {
 const PUBLIC_URL =
   env.PUBLIC_URL?.replace(/\/+$/, "") ?? (env.RAILWAY_PUBLIC_DOMAIN ? `https://${env.RAILWAY_PUBLIC_DOMAIN}` : undefined);
 
-const board = new Board(env.DATA_DIR ? join(env.DATA_DIR, "board.json") : undefined);
+function openStore(): Store {
+  if (!env.DATA_DIR) return new Store();
+  try {
+    return new Store(join(env.DATA_DIR, "sous.db"));
+  } catch (err) {
+    // A board with timers in memory beats no board in the middle of cooking.
+    console.error("Could not open the timer database, timers will not survive a restart:", err);
+    return new Store();
+  }
+}
+
+const board = new Board(env.DATA_DIR ? join(env.DATA_DIR, "board.json") : undefined, openStore());
+const notify = env.NOTIFY_URL
+  ? createNotifier({ url: env.NOTIFY_URL, token: env.NOTIFY_TOKEN || undefined, clickUrl: PUBLIC_URL })
+  : undefined;
 const cameras = new Cameras();
 const recipes = env.RECIPES_REPO
   ? new RecipeStore({
@@ -86,7 +103,7 @@ app.get("/health", (_req, res) => {
 // path: https://host/mcp/<token>. A Bearer header on /mcp also works.
 
 async function handleMcp(req: Request, res: Response) {
-  const server = createMcpServer({ board, cameras, recipes, publicUrl: PUBLIC_URL });
+  const server = createMcpServer({ board, cameras, recipes, publicUrl: PUBLIC_URL, pushEnabled: !!notify });
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   res.on("close", () => {
     void transport.close();
@@ -159,6 +176,13 @@ function broadcast(): void {
 
 board.on("change", broadcast);
 cameras.onChange = broadcast;
+
+// Screens reconnect when these stop arriving, so a silently dead connection
+// can't leave a board showing old timers.
+setInterval(() => {
+  const msg = JSON.stringify({ type: "heartbeat" });
+  for (const ws of clients) if (ws.readyState === ws.OPEN) ws.send(msg);
+}, 10_000);
 
 type Action =
   | { action: "done"; step: string }
@@ -297,8 +321,11 @@ wss.on("connection", (ws, req) => {
   });
 });
 
+new Alarms(board, notify).start();
+
 http.listen(PORT, () => {
   console.log(`Sous listening on :${PORT}`);
   if (PUBLIC_URL) console.log(`Board: ${PUBLIC_URL}`);
   if (!recipes) console.log("RECIPES_REPO not set: recipe tools are disabled.");
+  if (!notify) console.log("NOTIFY_URL not set: no phone pushes when a timer ends.");
 });

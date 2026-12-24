@@ -16,6 +16,10 @@ let clockSkew = 0; // serverNow - Date.now()
 let reconnectDelay = 500;
 let eye = null; // { stream, name, deviceId, label, photo }
 let editingTimer = null;
+let lastHeard = 0; // when the server last sent anything
+let resendAcks = false; // set on (re)connect
+/** "Got it" taps the server hasn't confirmed yet, as "timerId@endsAt". Silences this screen even offline. */
+const gotItTaps = new Set();
 
 // ---------------------------------------------------------------------------
 // Sign in
@@ -62,17 +66,26 @@ function connect() {
     return;
   }
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  ws = new WebSocket(`${proto}://${location.host}/ws?token=${encodeURIComponent(key())}`);
+  const sock = new WebSocket(`${proto}://${location.host}/ws?token=${encodeURIComponent(key())}`);
+  ws = sock;
+  lastHeard = Date.now();
   let opened = false;
   ws.onopen = () => {
+    if (ws !== sock) return;
     opened = true;
+    resendAcks = true;
     reconnectDelay = 500;
     loginMessage("");
     $("status").classList.add("on");
     if (eye) ws.send(JSON.stringify({ type: "becomeEye", name: eye.name }));
   };
-  ws.onmessage = (ev) => handle(JSON.parse(ev.data));
+  ws.onmessage = (ev) => {
+    if (ws !== sock) return;
+    lastHeard = Date.now();
+    handle(JSON.parse(ev.data));
+  };
   ws.onclose = (ev) => {
+    if (ws !== sock) return; // already replaced by a newer connection
     $("status").classList.remove("on");
     if (ev.code === 4029) {
       showScreen("login");
@@ -97,6 +110,20 @@ function connect() {
   };
 }
 
+// The server sends a heartbeat every 10 s. If it goes quiet (Wi-Fi drop, device
+// slept) the socket can look open but be dead, so start a new one.
+function checkConnection() {
+  // An eye waits until the server has dropped the old socket too, or it would
+  // come back as "Stove 2".
+  const patience = eye ? 45_000 : 25_000;
+  if (!ws || ws.readyState !== WebSocket.OPEN || Date.now() - lastHeard < patience) return;
+  const dead = ws;
+  $("status").classList.remove("on");
+  connect();
+  dead.close();
+}
+setInterval(checkConnection, 5000);
+
 function send(msg) {
   if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
   else toast("Not connected");
@@ -114,6 +141,8 @@ function handle(msg) {
       state.cameras = msg.cameras;
       clockSkew = msg.serverNow - Date.now();
       if (!eye && $("recipes").hidden) showScreen("board");
+      syncGotIt();
+      keepAwake();
       render();
       if (!prev || msg.board.version !== prev.version) chefReact(prev, state);
       if (!$("recipes").hidden) {
@@ -272,16 +301,7 @@ let stepsTab = "steps"; // "steps" | "ingredients" | "tools"
 function renderStepsList() {
   const steps = orderedSteps();
   const items = { ingredients: state?.ingredients ?? [], tools: state?.tools ?? [] };
-  for (const b of document.querySelectorAll("#units [data-units]")) {
-  b.addEventListener("click", () => {
-    units = b.dataset.units;
-    localStorage.setItem(UNITS_STORE, units);
-    render();
-    renderStepsList();
-  });
-}
-
-for (const b of document.querySelectorAll("#steps-sheet [data-tab]")) {
+  for (const b of document.querySelectorAll("#steps-sheet [data-tab]")) {
     const tab = b.dataset.tab;
     const list = tab === "steps" ? steps : items[tab];
     const left = tab === "steps" ? list.filter((x) => !x.done).length : list.filter((x) => !x.have).length;
@@ -406,14 +426,37 @@ function serverNow() {
 function ringingTimers() {
   if (!state) return [];
   const now = serverNow();
-  return state.timers.filter((t) => t.endsAt <= now && !t.dismissed);
+  return state.timers.filter((t) => t.endsAt <= now && !t.dismissed && !gotItTaps.has(tapKey(t)));
+}
+
+const tapKey = (t) => `${t.id}@${t.endsAt}`;
+
+function gotIt(id) {
+  const t = state?.timers.find((x) => x.id === id);
+  if (!t) return;
+  gotItTaps.add(tapKey(t));
+  // Offline, it goes out on the next connection.
+  if (ws?.readyState === WebSocket.OPEN) act("dismissTimer", { timer: id });
+  renderTimers();
+}
+
+/** Forget taps the server has confirmed; after a reconnect, send the others again. */
+function syncGotIt() {
+  for (const k of gotItTaps) {
+    const t = state.timers.find((x) => tapKey(x) === k);
+    if (!t || t.dismissed) gotItTaps.delete(k);
+    else if (resendAcks) act("dismissTimer", { timer: t.id });
+  }
+  resendAcks = false;
 }
 
 function renderTimers() {
   if (!state) return;
   const now = serverNow();
   const wrap = $("timers");
-  const timers = state.timers.filter((t) => !(t.dismissed && t.endsAt <= now)).sort((a, b) => a.endsAt - b.endsAt);
+  const timers = state.timers
+    .filter((t) => !(t.endsAt <= now && (t.dismissed || gotItTaps.has(tapKey(t)))))
+    .sort((a, b) => a.endsAt - b.endsAt);
   // Reuse buttons so taps aren't lost when the countdown redraws.
   const existing = new Map([...wrap.children].map((el) => [el.dataset.id, el]));
   const keep = new Set();
@@ -431,7 +474,7 @@ function renderTimers() {
     const ringing = left <= 0;
     el.classList.toggle("ringing", ringing);
     el.classList.toggle("soon", !ringing && left <= 60);
-    el.querySelector(".t-label").textContent = ringing ? `${t.label} · tap to stop` : t.label;
+    el.querySelector(".t-label").textContent = ringing ? t.label : t.label;
     el.querySelector(".t-left").textContent = ringing ? "DONE" : fmt(left);
     const frac = t.durationSec > 0 ? Math.min(1, Math.max(0, left / t.durationSec)) : 0;
     el.querySelector(".t-bar").style.transform = `scaleX(${frac})`;
@@ -443,6 +486,7 @@ function renderTimers() {
   }
   for (const [id, el] of existing) if (!keep.has(id)) el.remove();
   updateAlarm();
+  renderAlarm();
   chefWatchAlarms();
   document.body.classList.toggle("alarming", ringingTimers().length > 0);
 }
@@ -451,7 +495,7 @@ function onTimerTap(id) {
   const t = state?.timers.find((x) => x.id === id);
   if (!t) return;
   if (t.endsAt <= serverNow()) {
-    act("dismissTimer", { timer: id });
+    gotIt(id);
     return;
   }
   editingTimer = id;
@@ -461,15 +505,78 @@ function onTimerTap(id) {
 
 setInterval(renderTimers, 250);
 
-// ---- Alarm sound (Web Audio; needs one tap to unlock on iOS) ----
+// ---- Alarm card: covers whatever is on screen until someone taps "Got it" ----
+
+function renderAlarm() {
+  const ringing = eye ? [] : ringingTimers();
+  const list = $("alarm-list");
+  const rows = new Map([...list.children].map((el) => [el.dataset.id, el]));
+  for (const t of ringing) {
+    let row = rows.get(t.id);
+    if (!row) {
+      row = document.createElement("div");
+      row.className = "alarm-row";
+      row.dataset.id = t.id;
+      row.innerHTML =
+        '<div class="alarm-label"></div><div class="alarm-ago"></div><button type="button" class="btn alarm-got">Got it</button>';
+      row.querySelector("button").addEventListener("click", () => gotIt(row.dataset.id));
+      list.append(row);
+    }
+    row.querySelector(".alarm-label").textContent = t.label;
+    row.querySelector(".alarm-ago").textContent = `Time's up · ${fmt(Math.floor((serverNow() - t.endsAt) / 1000))} ago`;
+    rows.delete(t.id);
+  }
+  for (const el of rows.values()) el.remove();
+  $("alarm").hidden = !ringing.length;
+}
+
+// ---- Alarm sound (Web Audio). Browsers keep it off until the page is tapped. ----
 
 let audio;
 let alarmLoop;
 
-function unlockAudio() {
-  if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)();
-  if (audio.state === "suspended") audio.resume();
-  if (audio.state !== "suspended") $("sound-hint").hidden = true;
+const soundOn = () => audio?.state === "running";
+
+function renderSound() {
+  $("sound-bar").hidden = soundOn();
+  $("alarm-sound").hidden = soundOn();
+}
+
+/**
+ * On iPhone and iPad, "playback" is heard even with the silent switch on, but
+ * it pauses music. So use it only while something is ringing.
+ */
+function audioMode(type) {
+  try {
+    if (navigator.audioSession && navigator.audioSession.type !== type) navigator.audioSession.type = type;
+  } catch {
+    // Not supported: the silent switch may mute the alarm.
+  }
+}
+
+/** Must run inside a tap the first time. */
+async function unlockAudio() {
+  if (!audio || audio.state === "closed") {
+    audioMode("ambient");
+    audio = new (window.AudioContext || window.webkitAudioContext)();
+    audio.onstatechange = renderSound;
+  }
+  // iOS also has "interrupted", e.g. after a phone call.
+  if (audio.state !== "running") await audio.resume().catch(() => {});
+  renderSound();
+}
+
+/** Turn sound on and play the real alarm once, so what you hear now is what you'll hear later. */
+async function testSound() {
+  await unlockAudio();
+  if (!soundOn()) {
+    toast("The browser is still blocking sound. Tap again.");
+    return;
+  }
+  chime();
+  setTimeout(() => {
+    if (!alarmLoop) audioMode("ambient");
+  }, 1500);
 }
 
 function beep(at, freq) {
@@ -478,7 +585,8 @@ function beep(at, freq) {
   osc.type = "square";
   osc.frequency.value = freq;
   gain.gain.setValueAtTime(0.0001, at);
-  gain.gain.exponentialRampToValueAtTime(0.5, at + 0.01);
+  gain.gain.exponentialRampToValueAtTime(0.9, at + 0.01);
+  gain.gain.setValueAtTime(0.9, at + 0.12);
   gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.18);
   osc.connect(gain).connect(audio.destination);
   osc.start(at);
@@ -486,10 +594,15 @@ function beep(at, freq) {
 }
 
 function chime() {
-  if (!audio || audio.state !== "running") return;
-  const t = audio.currentTime;
-  [0, 0.25, 0.5].forEach((d) => beep(t + d, 1320));
   if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+  if (!audio) return;
+  if (!soundOn()) {
+    unlockAudio(); // allowed without a tap once the page has been tapped
+    return;
+  }
+  audioMode("playback");
+  const t = audio.currentTime + 0.05;
+  [0, 0.25, 0.5].forEach((d) => beep(t + d, 1320));
 }
 
 function updateAlarm() {
@@ -500,12 +613,54 @@ function updateAlarm() {
   } else if (!ringing && alarmLoop) {
     clearInterval(alarmLoop);
     alarmLoop = null;
+    audioMode("ambient");
   }
 }
 
-document.addEventListener("pointerdown", unlockAudio, { capture: true });
-$("sound-hint").hidden = false;
+// Any tap turns sound on and keeps the screen awake. The sound buttons do it
+// themselves: hiding one between press and release would swallow its click.
+function onAnyTap(e) {
+  keepAwake(true);
+  if (!e.target.closest?.("[data-sound]")) unlockAudio();
+}
+for (const type of ["pointerdown", "click"]) document.addEventListener(type, onAnyTap, { capture: true });
+for (const b of document.querySelectorAll("[data-sound]")) b.addEventListener("click", testSound);
+renderSound();
 
+// ---- Keep the screen on while the board (or eye) is showing ----
+
+let wakeLock;
+let wakeAsked = false;
+let wakeWarned = false;
+
+async function keepAwake(tapped = false) {
+  if (!state || wakeLock || wakeAsked || document.visibilityState !== "visible") return;
+  wakeAsked = true;
+  try {
+    if (!navigator.wakeLock) throw new Error("unsupported");
+    const lock = await navigator.wakeLock.request("screen");
+    wakeLock = lock;
+    lock.addEventListener("release", () => {
+      if (wakeLock === lock) wakeLock = null;
+    });
+  } catch {
+    // Some browsers only allow it after a tap, so warn once a tap didn't help.
+    if (tapped && !wakeWarned) {
+      wakeWarned = true;
+      toast("Can't keep this screen on. Turn off Auto-Lock while you cook.");
+    }
+  } finally {
+    wakeAsked = false;
+  }
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible") return;
+  checkConnection();
+  keepAwake();
+  if (audio && !soundOn()) unlockAudio();
+});
+setInterval(keepAwake, 30_000, false);
 
 // ---------------------------------------------------------------------------
 // Sous, the sous chef: an animated character that reacts to what happens on the
@@ -684,10 +839,10 @@ function chefWatchAlarms() {
   const stopped = [...ringingSeen].filter((id) => !ringing.some((t) => t.id === id));
   ringingSeen = new Set(ringing.map((t) => t.id));
   if (fresh.length) {
-    say(`${fresh[0].label} is done! Tap the timer to stop it.`, { mood: "alarm", alarm: true });
+    say(`${fresh[0].label} is done! Tap “Got it” to stop the alarm.`, { mood: "alarm", alarm: true });
   } else if (stopped.length && ringing.length) {
     // One alarm stopped, another still ringing: talk about that one instead.
-    say(`${ringing[0].label} is still going off! Tap it to stop it.`, { mood: "alarm", alarm: true });
+    say(`${ringing[0].label} is still going off!`, { mood: "alarm", alarm: true });
   } else if (stopped.length || (!ringing.length && $("chef").classList.contains("alarm"))) {
     // The alarm was stopped (here or on another screen): don't leave "tap to stop" up.
     $("bubble").classList.remove("alarm");
@@ -765,20 +920,6 @@ $("timer-cancel").addEventListener("click", () => {
 // ---------------------------------------------------------------------------
 // Eye mode: this device becomes a camera Claude can look through.
 
-let wakeLock;
-
-async function keepAwake() {
-  try {
-    wakeLock = await navigator.wakeLock?.request("screen");
-  } catch {
-    // Not supported or denied; the user may need to turn off auto-lock.
-  }
-}
-
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && eye) keepAwake();
-});
-
 // The largest picture Claude takes in without shrinking it: 2576px on the long
 // edge and at most 4784 tiles of 28x28px. Anything bigger is downscaled anyway.
 const CLAUDE_MAX_EDGE = 2576;
@@ -831,6 +972,7 @@ async function startEye(name, deviceId) {
   $("eye-status").textContent = "Connecting…";
   showScreen("eye");
   updateAlarm();
+  renderAlarm();
   keepAwake();
   saveEye();
   // If the socket isn't open yet, onopen registers the eye.
@@ -878,7 +1020,6 @@ function stopEye(notify = true) {
   eye.stream.getTracks().forEach((t) => t.stop());
   eye = null;
   localStorage.removeItem(EYE_STORE);
-  wakeLock?.release?.();
   if (notify) send({ type: "stopEye" });
   showScreen("board");
   render();

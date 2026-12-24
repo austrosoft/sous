@@ -268,7 +268,7 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
 .current.picked .section-label, .current.finished .section-label { background: var(--ok-grad); -webkit-background-clip: text; background-clip: text; }
 .current.picked .current-text { font-size: clamp(28px, 7vw, 58px); }
 .current.finished { background: radial-gradient(120% 100% at 50% 0%, rgba(63, 217, 154, 0.22), rgba(63, 217, 154, 0) 65%), var(--glass); }
-.current.enter > :not(.tick):not(.sound-hint) { animation: slide-up 0.6s var(--ease) both; }
+.current.enter > :not(.tick) { animation: slide-up 0.6s var(--ease) both; }
 .current.enter > .current-text { animation-delay: 0.04s; }
 .current.enter > .current-detail { animation-delay: 0.1s; }
 .current.ticked { animation: flash-ok 1s var(--ease); }
@@ -340,16 +340,36 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
 .status { width: 8px; height: 8px; border-radius: 50%; background: var(--ring); flex: 0 0 auto; margin: 0 10px 0 4px; box-shadow: 0 0 10px var(--ring); }
 .status.on { background: var(--ok); box-shadow: 0 0 10px var(--ok); }
 
-.sound-hint {
-  position: absolute; top: 14px; right: 14px; z-index: 1;
-  background: var(--glass-2); border: 1px solid var(--hair); color: var(--muted); padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 600;
+/* ---- Sound off, and the alarm ---- */
+.sound-bar {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 10px; margin-bottom: 10px; padding: 6px 6px 6px 18px;
+  border-radius: 999px; background: rgba(255, 79, 94, 0.16); border: 1px solid rgba(255, 79, 94, 0.4);
+  color: #ffc4c9; font-size: 17px; font-weight: 650;
 }
+.sound-bar span { flex: 1; white-space: nowrap; }
+.sound-bar .btn { background: var(--ring-grad); border-color: transparent; color: #fff; padding: 10px 18px; white-space: nowrap; }
+.alarm {
+  position: fixed; inset: 0; z-index: 20; display: grid; place-items: center;
+  padding: calc(var(--safe-top) + 14px) calc(var(--safe-right) + 14px) calc(var(--safe-bottom) + 14px) calc(var(--safe-left) + 14px);
+  background: rgba(40, 4, 8, 0.72); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); animation: fade-in 0.2s;
+}
+.alarm-card { width: min(100%, 720px); max-height: 100%; overflow: auto; display: flex; flex-direction: column; gap: 14px; }
+.alarm-list { display: flex; flex-direction: column; gap: 14px; }
+.alarm-row {
+  display: grid; gap: 6px 20px; text-align: center; padding: 26px 24px 24px; border-radius: var(--radius);
+  background: var(--ring-grad); color: #fff; box-shadow: 0 0 80px -10px rgba(255, 60, 80, 0.9); animation: pop-in 0.4s var(--spring);
+}
+.alarm-label { font-family: var(--round); font-size: clamp(34px, min(9vw, 12vh), 76px); font-weight: 750; line-height: 1.05; letter-spacing: -0.02em; overflow-wrap: anywhere; }
+.alarm-ago { font-size: clamp(18px, 3vh, 26px); font-weight: 600; opacity: 0.9; font-variant-numeric: tabular-nums; }
+.alarm-got { margin-top: 12px; background: #fff; color: #b01530; border: 0; font-family: var(--round); font-size: clamp(28px, 5vh, 44px); font-weight: 800; padding: clamp(16px, 3vh, 30px); }
+.alarm-list:has(> :nth-child(2)) .alarm-row { padding: 16px 20px; }
+.alarm-list:has(> :nth-child(2)) .alarm-label { font-size: clamp(26px, 6vh, 44px); }
+.alarm-list:has(> :nth-child(2)) .alarm-got { font-size: clamp(22px, 4vh, 32px); padding: 14px; margin-top: 4px; }
 
 /* Phone portrait: keep up to three timers on one row so the step keeps its room. */
 @media (orientation: portrait) {
   .timer { min-width: 96px; padding: 8px 14px 16px; }
   .timer .t-left { font-size: clamp(34px, min(28cqi, 8vh), 96px); }
-  .sound-hint { top: auto; bottom: 12px; }
 }
 /* Short phones (iPhone SE-ish height): trim the chrome. */
 @media (orientation: portrait) and (max-height: 760px) {
@@ -363,6 +383,8 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
 @media (orientation: landscape) and (max-height: 500px) {
   .screen { padding-top: calc(var(--safe-top) + 8px); padding-bottom: calc(var(--safe-bottom) + 6px); }
   .timers { margin-bottom: 6px; gap: 8px; }
+  .sound-bar { margin-bottom: 6px; padding: 3px 3px 3px 14px; font-size: 14px; }
+  .sound-bar .btn { padding: 6px 14px; font-size: 14px; }
   .timer { padding: 4px 14px 12px; }
   .timer .t-label { font-size: 13px; }
   .timer .t-left { font-size: clamp(28px, min(22cqi, 11vh), 64px); }
