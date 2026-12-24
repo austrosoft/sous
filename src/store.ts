@@ -2,10 +2,11 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Alert, Timer } from "./board.js";
+import type { Probe } from "./temps.js";
 import type { Watch } from "./watches.js";
 
 /**
- * Timers, alerts and camera watches, in SQLite, so they survive a restart or redeploy.
+ * Timers, alerts, temperatures and camera watches, in SQLite, so they survive a restart or redeploy.
  * Without a path the database lives in memory only.
  */
 export class Store {
@@ -20,28 +21,29 @@ export class Store {
       PRAGMA synchronous = FULL;
       CREATE TABLE IF NOT EXISTS timers (id TEXT PRIMARY KEY, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS alerts (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS probes (id TEXT PRIMARY KEY, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS watches (id TEXT PRIMARY KEY, data TEXT NOT NULL);
     `);
   }
 
-  load(): { timers: Timer[]; alerts: Alert[] } {
-    return { timers: this.read("timers"), alerts: this.read("alerts") };
+  load(): { timers: Timer[]; alerts: Alert[]; probes: Probe[] } {
+    return { timers: this.read("timers"), alerts: this.read("alerts"), probes: this.read("probes") };
   }
 
   loadWatches(): Watch[] {
     return this.read("watches");
   }
 
-  private read<T>(table: "timers" | "alerts" | "watches"): T[] {
+  private read<T>(table: "timers" | "alerts" | "probes" | "watches"): T[] {
     return this.db
       .prepare(`SELECT data FROM ${table} ORDER BY rowid`)
       .all()
       .map((r) => JSON.parse(String(r.data)) as T);
   }
 
-  /** Save both lists together: a fired timer and its alert never get separated. */
-  save(timers: Timer[], alerts: Alert[]): void {
-    this.replace({ timers, alerts });
+  /** Save the lists together: a fired timer and its alert never get separated. */
+  save(timers: Timer[], alerts: Alert[], probes: Probe[]): void {
+    this.replace({ timers, alerts, probes });
   }
 
   saveWatches(watches: Watch[]): void {

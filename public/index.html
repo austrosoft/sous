@@ -219,6 +219,19 @@
       </div>
     </section>
 
+    <section id="temp-sheet" class="sheet" hidden>
+      <header><h2 id="temp-title">Temperature</h2><button class="btn close" data-close type="button">Close</button></header>
+      <div class="temp-entry">
+        <div class="temp-now">
+          <div class="temp-typed"><span id="temp-typed">–</span><small id="temp-unit"></small></div>
+          <div id="temp-last" class="hint"></div>
+          <button class="btn primary" type="button" id="temp-save">Save reading</button>
+          <button class="btn danger" type="button" id="temp-clear">Take off the board</button>
+        </div>
+        <div id="temp-pad" class="temp-pad"></div>
+      </div>
+    </section>
+
     <section id="watch-sheet" class="sheet" hidden>
       <header><h2 id="watch-title">Watch</h2><button class="btn close" data-close type="button">Close</button></header>
       <p id="watch-goal" class="hint"></p>
