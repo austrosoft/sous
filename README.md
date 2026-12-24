@@ -3,6 +3,7 @@
 A cooking companion for Claude. Sous gives Claude a **shared kitchen board** you can glance at with wet hands, and **camera "eyes"** it can look through when you ask.
 
 - **Board:** a phone-, tablet- and laptop-friendly web page that shows the current step large, the next steps smaller, and timers pinned to the top. It's dark, has big text, and fits on one screen with no scrolling. Tap **Done** to tick a step, or let Claude tick it. Every open screen stays in sync.
+- **Several dishes:** ask Claude for a whole dinner and every dish goes on one timeline. The board shows the step that is due next, tagged with its dish, and **Plan** shows all dishes on one time axis with a line for now. More than 5 minutes behind, one button shifts everything.
 - **Sous:** the board's animated sous chef. Sous greets you, cheers when you tick a step, writes new steps in, and shouts when a timer rings. Claude can put a line in Sous's speech bubble.
 - **Eyes:** open the same page on a spare phone, tap **Eye**, name it (for example *Stove*), and prop it up. When you say "Claude, check Stove", Claude takes one picture and judges it. Pictures are taken only on request, or while a watch you asked for is running, and are never written to disk.
 - **Timers:** set them on the board or by voice through Claude. They run on the server and are saved, so they survive a closed board or a restart. When one ends, every open board rings until someone taps **Got it**, and your phone gets a push (repeated once after 60 seconds).
@@ -67,8 +68,10 @@ The token in the path is the authentication, so treat this URL like a password. 
 
 | Tool | What it does |
 |---|---|
-| `get_board` | Shows the current time, the recipe, the steps (with ids and done state), the current step, running timers with when they ring, and alerts that fired with whether they were acknowledged |
+| `get_board` | Shows the current time (with planned dishes: how far behind you are, what is due now and next), the recipe, the steps (with ids and done state), the current step, running timers with when they ring, and alerts that fired with whether they were acknowledged |
 | `show_recipe` | Replaces the board with a title plus `prep` (mise en place) and `cook` steps |
+| `add_dish` / `remove_dish` | Adds a dish next to the others, with a serving time and planned starts, or works the starts back from the serving time when every step has its minutes. `remove_dish` takes one off |
+| `shift_plan` | Moves all steps still to do, and the serving times, for one dish or all of them. Never touches timers |
 | `complete_step` / `reopen_step` | Ticks a step or un-ticks one (`current`, `last`, an id, or a position) |
 | `add_steps` / `edit_step` / `remove_step` | Changes the plan mid-cook |
 | `clear_board` | Empties the board |
@@ -135,7 +138,7 @@ npm test          # unit and integration tests
 npm run typecheck
 ```
 
-`src/board.ts` is the board state, `src/clock.ts` handles kitchen clock times, `src/store.ts` saves timers and alerts, `src/alarms.ts` raises alerts and sends pushes through `src/notify.ts`, `src/cameras.ts` is the eye registry and on-demand capture, `src/temps.ts` estimates when a temperature reaches its target, `src/cooklog.ts` words the cook log, `src/guard.ts` warns when an eye drops off or runs low, `src/watches.ts` runs camera watches with `src/vision.ts` judging each photo, `src/recipes.ts` is the GitHub-backed recipe store, `src/mcp.ts` holds the MCP tools, and `src/index.ts` is the HTTP, WebSocket and auth layer. The UI is plain HTML, CSS and JS in `public/` with no build step.
+`src/board.ts` is the board state, `src/clock.ts` handles kitchen clock times, `src/plan.ts` orders several dishes by time, `src/store.ts` saves timers and alerts, `src/alarms.ts` raises alerts and sends pushes through `src/notify.ts`, `src/cameras.ts` is the eye registry and on-demand capture, `src/temps.ts` estimates when a temperature reaches its target, `src/cooklog.ts` words the cook log, `src/guard.ts` warns when an eye drops off or runs low, `src/watches.ts` runs camera watches with `src/vision.ts` judging each photo, `src/recipes.ts` is the GitHub-backed recipe store, `src/mcp.ts` holds the MCP tools, and `src/index.ts` is the HTTP, WebSocket and auth layer. The UI is plain HTML, CSS and JS in `public/` with no build step.
 
 ## License
 

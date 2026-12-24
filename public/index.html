@@ -33,6 +33,7 @@
         <span>Sound is off</span>
         <button class="btn" type="button" data-sound>Turn sound on</button>
       </div>
+      <div id="late" class="notices" role="status"></div>
       <div id="notices" class="notices" role="status"></div>
       <div class="strip">
         <div id="timers" class="timers"></div>
@@ -105,6 +106,7 @@
 
         <div id="current" class="current">
           <div class="card-top">
+            <div id="current-dish" class="n-tags"></div>
             <div id="current-section" class="section-label"></div>
             <div id="seg" class="seg" aria-hidden="true"></div>
           </div>
@@ -121,6 +123,7 @@
       <nav class="toolbar">
         <button id="undo-btn" class="tool" type="button" aria-label="Undo last tick"><svg class="i" viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 010 11H11"/></svg><span>Undo</span></button>
         <button id="all-btn" class="tool" type="button"><svg class="i" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/></svg><span>Steps</span></button>
+        <button id="plan-btn" class="tool" type="button" hidden><svg class="i" viewBox="0 0 24 24"><path d="M3 6h8M8 12h9M13 18h8"/></svg><span>Plan</span></button>
         <button id="recipes-btn" class="tool" type="button"><svg class="i" viewBox="0 0 24 24"><path d="M4 19.5V5a2 2 0 012-2h13v15H6a2 2 0 00-2 2zm0 0A2 2 0 006 21.5h13"/><path d="M9 7h6"/></svg><span>Recipes</span></button>
         <button id="timer-btn" class="tool" type="button"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="13.5" r="7.5"/><path d="M12 9.5v4l2.5 2M9.5 2.5h5"/></svg><span>Timer</span></button>
         <button id="eye-btn" class="tool" type="button"><span id="eye-thumb" class="eye-thumb"></span><svg class="i" viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg><span>Eye</span></button>
@@ -177,6 +180,7 @@
       <div class="sheet-top">
         <header><h2 id="steps-title">All steps</h2><button class="btn close" data-close type="button">Close</button></header>
         <div class="tabs" role="tablist">
+          <button type="button" role="tab" data-tab="plan" hidden>Plan</button>
           <button type="button" role="tab" data-tab="steps">Steps</button>
           <button type="button" role="tab" data-tab="ingredients">Ingredients</button>
           <button type="button" role="tab" data-tab="tools">Tools</button>

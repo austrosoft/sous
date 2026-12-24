@@ -43,6 +43,11 @@ export function nextClockTime(time: string, now = Date.now()): number {
   throw new Error(`The clock never shows ${wanted}.`);
 }
 
+/** A planned time like "20:13", for a dinner being cooked now: up to 3 hours ago, else the next one. */
+export function plannedTime(time: string, now = Date.now()): number {
+  return nextClockTime(time, now - 180 * MINUTE);
+}
+
 /** "rings at 19:45", for a timer that ends then. */
 export function ringsAt(endsAt: number, now = Date.now()): string {
   return endsAt > now ? `rings at ${clockTime(endsAt)}` : "rings now";

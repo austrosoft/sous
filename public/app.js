@@ -1,5 +1,6 @@
 // Sous kitchen board. Plain JS, no build step.
 
+import { behindBy, behindText, byPlan, dishTag, hasPlan, OFFER_SHIFT, planView, several } from "./plan.js";
 import { convertText } from "./units.js";
 
 const $ = (id) => document.getElementById(id);
@@ -197,7 +198,13 @@ const SECTION_NAME = { prep: "Mise en place", cook: "Cook" };
 
 function orderedSteps() {
   if (!state) return [];
-  return [...state.steps.filter((s) => s.section === "prep"), ...state.steps.filter((s) => s.section === "cook")];
+  return inOrder(state);
+}
+
+/** Prep, then cook. With several dishes, by planned start. */
+function inOrder(board) {
+  const steps = [...board.steps.filter((s) => s.section === "prep"), ...board.steps.filter((s) => s.section === "cook")];
+  return several(board) ? byPlan(steps) : steps;
 }
 
 function render() {
@@ -207,7 +214,10 @@ function render() {
   const current = remaining[0];
 
   $("recipe-title").textContent = state.title ?? "";
-  if (current) {
+  $("plan-btn").hidden = !hasPlan(state);
+  if (current && several(state)) {
+    $("progress").textContent = `${steps.filter((s) => s.done).length}/${steps.length} steps`;
+  } else if (current) {
     const inSection = steps.filter((s) => s.section === current.section);
     const pos = inSection.filter((s) => s.done).length + 1;
     $("progress").textContent = `${SECTION_NAME[current.section]} ${pos}/${inSection.length}`;
@@ -219,8 +229,10 @@ function render() {
   card.classList.toggle("empty", !steps.length && !state.picked);
   card.classList.toggle("picked", !steps.length && !!state.picked);
   card.classList.toggle("finished", steps.length > 0 && !current);
+  $("current-dish").replaceChildren(...stepTags(current));
   if (current) {
-    $("current-section").textContent = SECTION_NAME[current.section];
+    // With several dishes, the dish and its time say more than the section.
+    $("current-section").textContent = several(state) && current.dish ? "" : SECTION_NAME[current.section];
     $("current-text").textContent = u(current.text);
     $("current-detail").textContent = u(current.detail ?? "");
   } else if (steps.length) {
@@ -243,7 +255,13 @@ function render() {
     ...remaining.slice(1, 5).map((s) => {
       const li = document.createElement("li");
       li.dataset.id = s.id;
-      if (s.section !== current?.section) {
+      const tags = stepTags(s);
+      if (tags.length) {
+        const line = document.createElement("span");
+        line.className = "n-tags";
+        line.append(...tags);
+        li.append(line);
+      } else if (s.section !== current?.section) {
         const sec = document.createElement("span");
         sec.className = "n-section";
         sec.textContent = `Then: ${SECTION_NAME[s.section]}`;
@@ -274,9 +292,83 @@ function render() {
   if (!$("steps-sheet").hidden) renderStepsList();
   if (!$("watch-sheet").hidden) renderWatchSheet();
   renderNotices();
+  renderLate();
   renderTimers();
   fitNext();
 }
+
+/** The dish as a coloured tag, and the planned start. Nothing for a plain recipe. */
+function stepTags(step) {
+  if (!step) return [];
+  const tags = [dishTag(state, step)];
+  if (step.startAt !== undefined) {
+    const time = document.createElement("span");
+    time.className = "step-time";
+    time.textContent = clock(step.startAt);
+    tags.push(time);
+  }
+  return tags.filter(Boolean);
+}
+
+// ---- Running late: how much, and one button that moves the plan ----
+
+let lateWaved = 0; // minutes behind when someone tapped it away; back after 5 more
+
+function shiftButton(minutes) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "btn shift";
+  b.textContent = `Shift everything by ${minutes} min`;
+  b.addEventListener("click", () => act("shiftPlan", { minutes }));
+  return b;
+}
+
+function renderLate() {
+  const behind = state ? behindBy(state.steps, serverNow()) : 0;
+  const minutes = Math.round(behind / 60_000);
+  if (behind <= OFFER_SHIFT) lateWaved = 0;
+  const show = behind > OFFER_SHIFT && (!lateWaved || minutes >= lateWaved + 5);
+  const box = $("late");
+  if (box.dataset.minutes === String(show ? minutes : "")) return;
+  box.dataset.minutes = show ? minutes : "";
+  if (!show) return box.replaceChildren();
+  const el = document.createElement("div");
+  el.className = "notice late";
+  const text = document.createElement("span");
+  text.textContent = behindText(behind);
+  const away = document.createElement("button");
+  away.type = "button";
+  away.className = "btn";
+  away.textContent = "✕";
+  away.setAttribute("aria-label", "Not now");
+  away.addEventListener("click", () => {
+    lateWaved = minutes;
+    renderLate();
+  });
+  el.append(text, shiftButton(minutes), away);
+  box.replaceChildren(el);
+}
+
+function renderPlan(list) {
+  const now = serverNow();
+  const behind = behindBy(state.steps, now);
+  const status = document.createElement("div");
+  status.className = `plan-status${behind > OFFER_SHIFT ? " late" : ""}`;
+  const text = document.createElement("b");
+  text.textContent = behindText(behind);
+  status.append(text);
+  if (behind > OFFER_SHIFT) status.append(shiftButton(Math.round(behind / 60_000)));
+  list.replaceChildren(status, planView(state, { now, clock, text: u, width: list.clientWidth || 600 }));
+}
+
+setInterval(() => {
+  if (!state) return;
+  renderLate();
+  if (!$("steps-sheet").hidden && stepsTab === "plan") renderStepsList();
+}, 5000);
+window.addEventListener("resize", () => {
+  if (!$("steps-sheet").hidden && stepsTab === "plan") renderStepsList();
+});
 
 // ---- Camera notices: a quiet bar, gone when solved or tapped away ----
 
@@ -366,14 +458,17 @@ window.addEventListener("resize", fitCurrent);
 new ResizeObserver(() => fitCurrent()).observe($("current"));
 new ResizeObserver(() => fitNext()).observe($("next"));
 
-let stepsTab = "steps"; // "steps" | "ingredients" | "tools"
+let stepsTab = "steps"; // "plan" | "steps" | "ingredients" | "tools"
 
 function renderStepsList() {
   const steps = orderedSteps();
+  if (stepsTab === "plan" && !hasPlan(state)) stepsTab = "steps";
+  $("steps-sheet").classList.toggle("plan-open", stepsTab === "plan");
+  document.querySelector('#steps-sheet [data-tab="plan"]').hidden = !hasPlan(state);
   const items = { ingredients: state?.ingredients ?? [], tools: state?.tools ?? [] };
   for (const b of document.querySelectorAll("#steps-sheet [data-tab]")) {
     const tab = b.dataset.tab;
-    const list = tab === "steps" ? steps : items[tab];
+    const list = tab === "plan" ? [] : tab === "steps" ? steps : items[tab];
     const left = tab === "steps" ? list.filter((x) => !x.done).length : list.filter((x) => !x.have).length;
     b.setAttribute("aria-selected", String(tab === stepsTab));
     b.classList.toggle("active", tab === stepsTab);
@@ -384,6 +479,7 @@ function renderStepsList() {
   for (const b of document.querySelectorAll("#units [data-units]")) b.classList.toggle("active", b.dataset.units === units);
   $("full-recipe").hidden = !state?.recipePath;
   const list = $("steps-list");
+  if (stepsTab === "plan") return renderPlan(list);
   list.replaceChildren();
   if (stepsTab !== "steps") return renderItems(list, stepsTab, items[stepsTab]);
   if (!steps.length) {
@@ -391,14 +487,23 @@ function renderStepsList() {
     return;
   }
   const current = steps.find((s) => !s.done);
-  for (const section of ["prep", "cook"]) {
-    const group = steps.filter((s) => s.section === section);
+  const groups = several(state)
+    ? [["All dishes, in order", steps]]
+    : ["prep", "cook"].map((section) => [SECTION_NAME[section], steps.filter((s) => s.section === section)]);
+  for (const [name, group] of groups) {
     if (!group.length) continue;
     const h = document.createElement("h3");
-    h.textContent = SECTION_NAME[section];
+    h.textContent = name;
     list.append(h);
     for (const s of group) {
       const row = checkRow(s.text, s.detail, s.done, s === current);
+      const tags = stepTags(s);
+      if (tags.length) {
+        const line = document.createElement("span");
+        line.className = "n-tags";
+        line.append(...tags);
+        row.querySelector(".s-body").prepend(line);
+      }
       row.addEventListener("click", () => act(s.done ? "reopen" : "done", { step: s.id }));
       list.append(row);
     }
@@ -416,9 +521,11 @@ function renderItems(list, kind, items) {
     return;
   }
   let group;
+  const dishes = several(state) ? state.dishes : [];
   for (const it of items) {
-    if ((it.group ?? "") !== group) {
-      group = it.group ?? "";
+    const name = [dishes.find((d) => d.id === it.dish)?.title, it.group].filter(Boolean).join(": ");
+    if (name !== group) {
+      group = name;
       if (group) {
         const h = document.createElement("h3");
         h.textContent = group;
@@ -1252,6 +1359,7 @@ function chefReact(prev, next) {
     const b = before.get(s.id);
     return b && (b.text !== s.text || b.detail !== s.detail);
   });
+  const newDish = next.dishes?.find((d) => added.some((s) => s.dish === d.id) && !prev.steps.some((s) => s.dish === d.id));
   const newTimers = next.timers.filter((t) => !prev.timers.some((p) => p.id === t.id));
   const newNote = next.note && next.note.at !== prev.note?.at;
   const prevCurrent = prev.steps.find((s) => s.id === prevCurrentId(prev));
@@ -1282,6 +1390,9 @@ function chefReact(prev, next) {
   } else if (reopened.length) {
     say(`No problem, back to: ${reopened[0].text}`);
     animateCurrent(false);
+  } else if (added.length && newDish) {
+    say(`${newDish.title} is on the plan too.`, { mood: "writing", ms: 2800 });
+    if (added.some((s) => s.id === current?.id)) animateCurrent(true);
   } else if (added.length) {
     say(added.length === 1 ? `Added a step: ${added[0].text}` : `Added ${added.length} steps.`, { mood: "writing", ms: 2800 });
     if (added.some((s) => s.id === current?.id)) animateCurrent(true);
@@ -1304,8 +1415,7 @@ function chefReact(prev, next) {
 }
 
 function prevCurrentId(board) {
-  const ordered = [...board.steps.filter((s) => s.section === "prep"), ...board.steps.filter((s) => s.section === "cook")];
-  return ordered.find((s) => !s.done)?.id;
+  return inOrder(board).find((s) => !s.done)?.id;
 }
 
 function animateCurrent(type) {
@@ -1387,6 +1497,11 @@ $("done-btn").addEventListener("click", (e) => {
 });
 $("undo-btn").addEventListener("click", () => act("undo"));
 $("all-btn").addEventListener("click", () => openSheet("steps-sheet"));
+$("plan-btn").addEventListener("click", () => {
+  openSheet("steps-sheet");
+  stepsTab = "plan";
+  renderStepsList();
+});
 $("timer-btn").addEventListener("click", () => {
   $("timer-label").value = "";
   $("timer-min").value = "";

@@ -262,6 +262,31 @@ test("Claude can note things and read the cook log", async () => {
   assert.equal((await call("get_cook_log", { since: "soon" })).body.result.isError, true);
 });
 
+test("a dinner is planned back from serving, and two taps shift it once", async () => {
+  const say = async (name: string, args = {}) => (await call(name, args)).body.result.content[0].text as string;
+  await say("clear_board");
+  const clock = (min: number) => new Date(Date.now() + min * 60_000).toLocaleTimeString("en-GB", { timeZone: "Europe/Zurich", hour: "2-digit", minute: "2-digit" });
+  const added = await say("add_dish", {
+    title: "Monkfish",
+    serve_at: clock(30),
+    prep: [{ text: "Dry the fish", minutes: 5 }],
+    cook: [{ text: "Sear", minutes: 10 }],
+  });
+  assert.match(added, new RegExp(`${clock(15)} Dry the fish \\(5m\\)[^]*${clock(20)} Sear \\(10m\\)`));
+  await say("add_dish", { title: "Spinach", cook: [{ text: "Wash spinach", start_at: clock(-20) }] });
+  assert.match(await say("get_board"), /^\d\d:\d\d\. Running 2[01] min behind\. Now: Wash spinach\. Next: Dry the fish/);
+  const screen = await connect();
+  await screen.next("state");
+  const tap = JSON.stringify({ type: "action", action: "shiftPlan", minutes: 20 });
+  screen.ws.send(tap);
+  screen.ws.send(tap);
+  await new Promise((r) => setTimeout(r, 100));
+  assert.match(await say("get_board"), /^\d\d:\d\d\. On time\. Now: Wash spinach/);
+  assert.match(await say("shift_plan", { minutes: 5, dish: "Monkfish" }), /Moved "Monkfish" by 5 min \(steps moved: 2\)/);
+  assert.match(await say("remove_dish", { dish: "Spinach" }), /Removed "Spinach"/);
+  screen.ws.close();
+});
+
 // Keep last: it locks this address out.
 test("too many wrong keys lock the address out, even for the right key", async () => {
   for (let i = 0; i < 10; i++) await call("get_board", {}, `wrong-${i}-0123456789abcdef`);
