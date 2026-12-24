@@ -104,7 +104,7 @@ export class Cameras {
   resolveEye(name?: string): Eye {
     const eyes = [...this.eyes.values()];
     if (!eyes.length) {
-      throw new Error('No cameras connected. On a spare phone, open the Sous page and tap "Make this an eye".');
+      throw new Error('No cameras connected. On a spare phone, open the Sous page and tap Eye.');
     }
     if (!name) {
       if (eyes.length === 1) return eyes[0];
