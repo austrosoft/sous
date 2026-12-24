@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import type { Board } from "./board.js";
-import { formatDuration } from "./board.js";
+import { formatDuration } from "./duration.js";
 import type { Cameras, Frame, Region } from "./cameras.js";
 import type { Store } from "./store.js";
 import type { Checker, CheckResult, Photo } from "./vision.js";
@@ -120,6 +120,7 @@ export class Watches extends EventEmitter {
       notes: [],
     };
     this.watches.push(watch);
+    this.board.log({ kind: "watchStart", camera, brief: watch.brief, doneWhen: watch.doneWhen });
     this.commit();
     return structuredClone(watch);
   }
@@ -209,6 +210,8 @@ export class Watches extends EventEmitter {
   private finish(watch: Watch, status: WatchStatus): void {
     watch.status = status;
     watch.finishedAt = Date.now();
+    const how = { active: "", done: "finished", ended: "ran out of time", stopped: "stopped" }[status];
+    this.board.log({ kind: "watchEnd", camera: watch.camera, status: how });
   }
 
   tick(now = Date.now()): void {
@@ -269,6 +272,7 @@ export class Watches extends EventEmitter {
   private record(watch: Watch, note: WatchNote, startedAt: number): void {
     const previous = watch.notes.at(-1);
     watch.notes.push(note);
+    this.board.log({ kind: "watchVerdict", camera: watch.camera, verdict: VERDICT_TEXT[note.verdict], text: note.text }, note.at);
 
     if (note.verdict === "done") {
       this.finish(watch, "done");
