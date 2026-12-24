@@ -2,7 +2,7 @@ import { McpServer, type RegisteredTool } from "@modelcontextprotocol/sdk/server
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { Board } from "./board.js";
-import { followUpText, formatDuration, ringingText, type Timer, watchAlertTitle } from "./board.js";
+import { followUpText, formatDuration, ringingText, type Timer, alertTitle } from "./board.js";
 import type { Cameras } from "./cameras.js";
 import { clockTime, nextClockTime, ringsAt } from "./clock.js";
 import type { RecipeStore } from "./recipes.js";
@@ -19,6 +19,7 @@ The board is a web page the user glances at with wet hands. It shows the current
 - wait_for_alert holds the call open until something rings, so you can speak up yourself. Only use it when the user asks you to wait ("tell me when it rings"): you may not be able to talk or listen while it is open.
 - When one timed thing follows another ("3 minutes, flip, 3 more"), set both at once with set_timer's then. The follow-up starts when the first is acknowledged, because that is when the food is really flipped, on the board or through acknowledge_alert. If the user did it before the timer rang ("I flipped early"), call next_timer. cancel_timer drops the whole chain.
 - When a timer ends, every open board rings and the user's phone gets a push until someone acknowledges it. After a break or reconnect, call get_board: it lists running timers and alerts that fired, and whether they were acknowledged. If one is not, tell the user. When they say they heard it ("got it", "I'm on it") or want it gone ("dismiss it", "close that"), call acknowledge_alert straight away, without asking which one. When it isn't done yet ("extend it", "another 5 minutes"), call adjust_timer, which also extends camera watches. Everything on the board can be cleared by voice: acknowledge_alert for anything ringing or popped up, cancel_timer, stop_watch, clear_board.
+- When the user reads out a temperature ("fish is at 122"), call log_temp every time, with the target the first time. From the third reading it estimates when the target is reached: pass that range on instead of working out your own. It rings when a reading reaches the target. clear_temp takes it off the board.
 - When the user asks you to look ("check Stove", "how does this look?"), call look and judge from the picture. For fine detail, look again with a region to zoom in at full resolution. If it is too dark, look again with light on. Pictures are taken on demand and not stored.
 - To keep an eye on something over time ("watch the onions", "check every minute for 5 minutes"), call start_watch instead of looking repeatedly. The server takes the photos, leaves a note on the board after every check, and rings when it is done or something looks wrong. It returns at once, so carry on talking. Call watch_status when the user asks how it is going, or after an alert.
 - The board has an animated sous chef called Sous, with a speech bubble. Sous reacts automatically when steps are ticked, added or timers ring. Use say to have Sous show a short, friendly line worth showing (a tip, encouragement, what to watch for), not to repeat the step. Lines are shown as Sous speaking, so write them in Sous's voice.
@@ -140,7 +141,7 @@ export function createMcpServer({ board, cameras, watches, recipes, publicUrl, c
     "get_board",
     {
       title: "Get board",
-      description: "Show the current time and what is on the kitchen board: recipe, steps with ids and done state, current step, running timers with time left and when they ring, camera watches, and alerts that fired with whether they were acknowledged.",
+      description: "Show the current time and what is on the kitchen board: recipe, steps with ids and done state, current step, running timers with time left and when they ring, temperatures, camera watches, and alerts that fired with whether they were acknowledged.",
       annotations: readOnly,
     },
     async () => {
@@ -329,7 +330,7 @@ export function createMcpServer({ board, cameras, watches, recipes, publicUrl, c
 
   server.registerTool(
     "clear_board",
-    { title: "Clear board", description: "Remove the recipe and all steps. Timers are kept." },
+    { title: "Clear board", description: "Remove the recipe and all steps. Timers and temperatures are kept." },
     async () =>
       attempt(() => {
         board.clear();
@@ -463,7 +464,7 @@ export function createMcpServer({ board, cameras, watches, recipes, publicUrl, c
     {
       title: "Acknowledge alert",
       description:
-        "Dismiss what is on the board: stops ringing alerts (timer or camera watch) on every board, clears finished watches and cancels the repeat phone push. If the timer has a follow-up, this starts it, and the reply says so. If nothing is ringing, closes any panel or recipe left open on the boards. Call it when the user has heard the alert or asks to dismiss, close or clear it.",
+        "Dismiss what is on the board: stops ringing alerts (timer, temperature or camera watch) on every board, clears finished watches and cancels the repeat phone push. If the timer has a follow-up, this starts it, and the reply says so. If nothing is ringing, closes any panel or recipe left open on the boards. Call it when the user has heard the alert or asks to dismiss, close or clear it.",
       inputSchema: {
         alert: z.string().default("all").describe('Alert id like "a3", the timer\'s label, the watch id, or "all".'),
       },
@@ -472,12 +473,40 @@ export function createMcpServer({ board, cameras, watches, recipes, publicUrl, c
       attempt(() => {
         const done = board.acknowledge(alert, "claude");
         if (done.length) {
-          const names = done.map((a) => (a.watchId ? watchAlertTitle(a) : a.label)).join(", ");
+          const names = done.map((a) => alertTitle(a)).join(", ");
           return text([`Dismissed: ${names}.`, ...done.flatMap((a) => (a.started ? [startedText(a.started)] : []))].join(" "));
         }
         closePanels?.();
         return text("Nothing is ringing. Closed any open panel on the boards.");
       }),
+  );
+
+  // ---- Temperatures ------------------------------------------------------
+
+  server.registerTool(
+    "log_temp",
+    {
+      title: "Log a temperature",
+      description:
+        "Note a temperature the user reads out, e.g. from a probe in the fish. The reply gives how fast it is rising and, from the third reading on, when it should reach the target. Shown on the board. Rings once when a reading reaches the target.",
+      inputSchema: {
+        label: z.string().min(1).max(40).describe('What is being measured, e.g. "Monkfish". Use the same label each time.'),
+        value: z.number(),
+        unit: z.enum(["F", "C"]).optional().describe("Default F, or whatever this label used last. Also the unit of target."),
+        target: z.number().optional().describe("Temperature to reach. Remembered for the label after the first time."),
+      },
+    },
+    async ({ label, value, unit, target }) => attempt(() => text(board.logTemp(label, value, unit, target).text)),
+  );
+
+  server.registerTool(
+    "clear_temp",
+    {
+      title: "Clear a temperature",
+      description: "Take a temperature off the board, with its readings and target.",
+      inputSchema: { label: z.string().min(1) },
+    },
+    async ({ label }) => attempt(() => text(`Cleared "${board.clearTemp(label).label}".`)),
   );
 
   // ---- Cameras -----------------------------------------------------------

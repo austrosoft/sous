@@ -158,6 +158,23 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
 @keyframes pop-in { from { transform: scale(0.85) translateY(-8px); opacity: 0; } to { transform: none; opacity: 1; } }
 @keyframes breathe { 50% { opacity: 0.35; } }
 
+/* Temperatures sit in the same row; the bar fills towards the target. */
+.timer.temp { min-width: 140px; }
+.temp .t-left { white-space: nowrap; }
+.temp .t-left b { font-weight: inherit; }
+.temp .t-left small { font-size: 0.4em; color: var(--muted); letter-spacing: 0; margin-left: 0.3em; }
+.temp .t-label::before { animation: none; }
+.temp.reached .t-left { color: #3fd99a; }
+.temp.stale { opacity: 0.5; filter: grayscale(1); }
+.temp-entry { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: stretch; }
+.temp-now { display: flex; flex-direction: column; gap: 10px; }
+.temp-typed { flex: 1; display: grid; grid-auto-flow: column; place-content: center; align-items: baseline; gap: 6px; font-family: var(--round); font-size: clamp(48px, 11vh, 96px); font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+.temp-typed small { font-size: 0.4em; color: var(--muted); }
+.temp-pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.temp-pad button { font: 700 clamp(24px, 4vh, 38px) var(--round); padding: clamp(8px, 2vh, 20px) 0; color: inherit; background: rgba(255, 255, 255, 0.07); border: 1px solid var(--hair); border-radius: 18px; cursor: pointer; touch-action: manipulation; }
+.temp-pad button:active { background: rgba(255, 255, 255, 0.2); }
+@media (orientation: portrait) and (max-width: 600px) { .temp-entry { grid-template-columns: 1fr; } .temp-pad { order: -1; } .temp-now { display: contents; } .temp-entry { gap: 9px; } .temp-typed { font-size: 52px; } .temp-pad button { padding: 1.3vh 0; } .temp .t-left small { font-size: 0.32em; } .temp-typed { order: -3; } #temp-last { order: -2; text-align: center; } }
+
 .timer-next[hidden] { display: none; }
 .timer-next { width: 100%; }
 .timer-next small { font-size: 15px; font-weight: 600; opacity: 0.8; margin-left: 8px; }

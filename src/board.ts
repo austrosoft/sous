@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { clockTime, ringsAt } from "./clock.js";
 import { Store } from "./store.js";
+import { describeProbe, PROBE_KEEP_MS, type Probe, type Reading, tempCard, type TempCard, tempText, type TempUnit, toF } from "./temps.js";
 
 export type Section = "prep" | "cook";
 
@@ -61,7 +62,7 @@ export interface FollowUp {
 /** An acknowledged alert, with the follow-up timer that started because of it. */
 export type Acknowledged = Alert & { started?: Timer };
 
-export type AckBy = "board" | "claude" | "timer changed" | "newer alert";
+export type AckBy = "board" | "claude" | "timer changed" | "newer alert" | "temperature cleared";
 
 /**
  * What a camera watch has to say: "done" (finish condition met), "warn",
@@ -69,16 +70,17 @@ export type AckBy = "board" | "claude" | "timer changed" | "newer alert";
  */
 export type WatchAlertKind = "done" | "warn" | "ended" | "lost";
 
-/** Raised when a timer ends or a watch needs the cook. Rings and pushes until someone acknowledges it. */
+/** Raised when a timer ends, a temperature reaches its target or a watch needs the cook. Rings and pushes until someone acknowledges it. */
 export interface Alert {
   id: string;
   /** Missing on alerts saved before watches existed: those are timers. */
-  kind?: "timer" | WatchAlertKind;
+  kind?: "timer" | "temp" | WatchAlertKind;
   timerId?: string;
   watchId?: string;
-  /** The timer's label or the camera's name. */
+  probeId?: string;
+  /** The label of the timer or temperature, or the camera's name. */
   label: string;
-  /** For watches: what it saw. */
+  /** For watches: what it saw. For temperatures: the reading. */
   detail?: string;
   /** When the timer ended or the watch noticed. */
   endedAt: number;
@@ -102,8 +104,10 @@ export interface BoardState {
   ingredients?: Item[];
   tools?: Item[];
   timers: Timer[];
-  /** Watch alerts still ringing, for the screens. Timers carry their own state. */
+  /** Watch and temperature alerts still ringing, for the screens. Timers carry their own state. */
   alerts?: Alert[];
+  /** Temperatures being followed, for the screens. */
+  temps?: TempCard[];
   /** A short line from the sous chef, shown in its speech bubble. */
   note?: { text: string; at: number } | null;
   /** A recipe someone picked in the board's recipe browser, waiting for Claude to set it up. */
@@ -136,6 +140,7 @@ function emptyState(): BoardState {
 export class Board extends EventEmitter {
   private state: BoardState;
   private alerts: Alert[] = [];
+  private probes: Probe[] = [];
   private nextId = 1;
   private nextAlertId = 1;
 
@@ -156,19 +161,24 @@ export class Board extends EventEmitter {
     this.state.tools ??= [];
     const saved = this.store.load();
     this.alerts = saved.alerts;
+    this.probes = saved.probes;
     // Boards saved before the database existed kept their timers in the JSON file.
     const old = (this.state.timers ?? []).filter((t) => !saved.timers.some((s) => s.id === t.id));
     this.state.timers = [...saved.timers, ...old];
     if (old.length) this.save();
     this.nextAlertId = Math.max(0, ...this.alerts.map((a) => Number(a.id.slice(1)) || 0)) + 1;
-    const ids = [...this.state.steps, ...this.state.ingredients, ...this.state.tools, ...this.state.timers]
+    const ids = [...this.state.steps, ...this.state.ingredients, ...this.state.tools, ...this.state.timers, ...this.probes]
       .map((x) => Number(x.id.slice(1)))
       .filter(Number.isFinite);
     this.nextId = ids.length ? Math.max(...ids) + 1 : 1;
   }
 
   get snapshot(): BoardState {
-    return structuredClone({ ...this.state, alerts: this.alerts.filter((a) => a.watchId && !a.ackAt) });
+    return structuredClone({
+      ...this.state,
+      alerts: this.alerts.filter((a) => !a.timerId && !a.ackAt),
+      temps: this.probes.map(tempCard),
+    });
   }
 
   /** Steps in display order: all prep, then all cook. */
@@ -180,7 +190,7 @@ export class Board extends EventEmitter {
     return this.orderedSteps().find((s) => !s.done);
   }
 
-  private id(prefix: "s" | "t" | "i"): string {
+  private id(prefix: "s" | "t" | "i" | "p"): string {
     return `${prefix}${this.nextId++}`;
   }
 
@@ -190,13 +200,14 @@ export class Board extends EventEmitter {
     const now = Date.now();
     this.state.timers = this.state.timers.filter((t) => !(t.dismissed && t.endsAt < now - 60_000));
     this.alerts = this.alerts.filter((a) => !a.ackAt || a.firedAt > now - ALERT_KEEP_MS);
+    this.probes = this.probes.filter((p) => p.readings.at(-1)!.at > now - PROBE_KEEP_MS);
     this.save();
     this.emit("change", this.snapshot);
   }
 
   private save(): void {
     try {
-      this.store.save(this.state.timers, this.alerts);
+      this.store.save(this.state.timers, this.alerts, this.probes);
     } catch (err) {
       console.error("Could not save timers:", err);
     }
@@ -491,12 +502,77 @@ export class Board extends EventEmitter {
     return alert;
   }
 
-  private settleAlert(timer: Timer, by: AckBy): void {
-    const alert = this.alerts.find((a) => a.id === timer.alertId);
+  private settleAlert(of: Timer | Probe, by: AckBy): void {
+    const alert = this.alerts.find((a) => a.id === of.alertId);
     if (alert && !alert.ackAt) {
       alert.ackAt = Date.now();
       alert.ackBy = by;
     }
+  }
+
+  // ---- Temperatures --------------------------------------------------------
+
+  /**
+   * Note a reading. The unit and target are remembered per label; reaching the
+   * target rings once, unless the target is then raised.
+   */
+  logTemp(label: string, value: number, unit?: TempUnit, target?: number, now = Date.now()): { probe: Probe; text: string } {
+    const name = label.trim();
+    if (!name) throw new Error("What is being measured? Give it a label.");
+    let probe = this.probes.find((p) => p.id === name || p.label.toLowerCase() === name.toLowerCase());
+    if (probe && probe.readings.at(-1)!.at <= now - PROBE_KEEP_MS) {
+      this.probes = this.probes.filter((p) => p !== probe);
+      probe = undefined;
+    }
+    const shown = unit ?? probe?.unit ?? "F";
+    const reading: Reading = { at: now, f: toF(value, shown) };
+    for (const f of [reading.f, target === undefined ? 100 : toF(target, shown)]) {
+      if (!(f >= -60 && f <= 1000)) throw new Error("That doesn't look like a cooking temperature.");
+    }
+    if (!probe) {
+      probe = { id: this.id("p"), label: name, unit: shown, readings: [] };
+      this.probes.push(probe);
+    }
+    probe.unit = shown;
+    probe.readings.push(reading);
+    if (target !== undefined && toF(target, shown) !== probe.targetF) {
+      probe.targetF = toF(target, shown);
+      probe.reached = false;
+    }
+    let rings = false;
+    if (probe.targetF !== undefined && reading.f >= probe.targetF) {
+      rings = !probe.reached;
+      probe.reached = true;
+    }
+    if (rings) {
+      const alert: Alert = {
+        id: `a${this.nextAlertId++}`,
+        kind: "temp",
+        probeId: probe.id,
+        label: probe.label,
+        detail: tempText(reading.f, shown),
+        endedAt: now,
+        firedAt: now,
+        pushes: 0,
+      };
+      probe.alertId = alert.id;
+      this.alerts.push(alert);
+    }
+    this.commit();
+    if (rings) this.emit("alert");
+    return { probe: structuredClone(probe), text: describeProbe(probe, now) };
+  }
+
+  clearTemp(ref: string): Probe {
+    const lower = ref.trim().toLowerCase();
+    const probe =
+      this.probes.find((p) => p.id === lower || p.label.toLowerCase() === lower) ??
+      this.probes.find((p) => lower && p.label.toLowerCase().includes(lower));
+    if (!probe) throw new Error(`No temperature "${ref}". Use get_board to see them.`);
+    this.settleAlert(probe, "temperature cleared");
+    this.probes = this.probes.filter((p) => p !== probe);
+    this.commit();
+    return probe;
   }
 
   /** Raise an alert for every timer that has ended since the last call. */
@@ -576,12 +652,12 @@ export class Board extends EventEmitter {
     this.save();
   }
 
-  /** Acknowledge one alert (by alert id, timer or watch id, or label), or "all" of them. */
+  /** Acknowledge one alert (by alert id, timer, watch or temperature id, or label), or "all" of them. */
   acknowledge(ref: string, by: AckBy): Acknowledged[] {
     const open = this.alerts.filter((a) => !a.ackAt);
     const lower = ref.trim().toLowerCase();
     const one =
-      open.find((a) => a.id === lower || a.timerId === lower || a.watchId === lower) ??
+      open.find((a) => a.id === lower || a.timerId === lower || a.watchId === lower || a.probeId === lower) ??
       open.find((a) => a.label.toLowerCase() === lower) ??
       open.find((a) => a.label.toLowerCase().includes(lower));
     const hits = lower === "all" ? open : one ? [one] : [];
@@ -654,6 +730,12 @@ export class Board extends EventEmitter {
         lines.push(`- ${t.id}: ${t.label}, ${status}${t.then ? `. ${followUpText(t.then)}` : ""}`);
       }
     }
+    if (this.probes.length) {
+      lines.push("", "Temperatures:");
+      for (const p of this.probes) {
+        lines.push(`- ${describeProbe(p, now)} Read ${formatDuration((now - p.readings.at(-1)!.at) / 1000)} ago.`);
+      }
+    }
     const alerts = this.alerts.filter((a) => !a.ackAt || a.firedAt > now - ALERT_SHOW_MS).slice(-10);
     if (alerts.length) {
       lines.push("", "Alerts (last 12 hours):");
@@ -668,8 +750,10 @@ export function followUpText(then: FollowUp[]): string {
   return `Then: ${then.map((f) => `"${f.label}" ${formatDuration(f.durationSec)}`).join(", ")}, once acknowledged.`;
 }
 
-/** Short headline for a watch alert, e.g. "Stove: done". */
-export function watchAlertTitle(a: Alert): string {
+/** Short headline: "Pasta" for a timer, "Stove: done" for a watch, "Monkfish: target reached" for a temperature. */
+export function alertTitle(a: Alert): string {
+  if (a.kind === "temp") return `${a.label}: target reached`;
+  if (!a.watchId) return a.label;
   const what = { done: "done", warn: "needs you", ended: "watch finished", lost: "can't see" }[a.kind as WatchAlertKind];
   return `${a.label}: ${what}`;
 }
@@ -679,19 +763,22 @@ export function ringingText(alerts: Alert[], now = Date.now()): string {
   if (!alerts.length) return "";
   const each = alerts.map((a) => {
     const ago = `rang ${formatDuration((now - a.firedAt) / 1000)} ago`;
+    if (a.kind === "temp") return `${a.id} "${alertTitle(a)}" (${a.detail}), ${ago}.`;
     if (!a.watchId) return `${a.id} "${a.label}" (timer), ${ago}.`;
-    return `${a.id} "${watchAlertTitle(a)}" (camera watch ${a.watchId}), ${ago}. It saw: ${a.detail?.replace(/\.$/, "")}.`;
+    return `${a.id} "${alertTitle(a)}" (camera watch ${a.watchId}), ${ago}. It saw: ${a.detail?.replace(/\.$/, "")}.`;
   });
   return `RINGING NOW, tell the user: ${each.join(" ")}`;
 }
 
 function describeAlert(a: Alert, now: number): string {
-  const what = a.watchId ? `${watchAlertTitle(a)} (watch ${a.watchId}: ${a.detail})` : a.label;
+  const about = a.watchId ? ` (watch ${a.watchId}: ${a.detail})` : a.detail ? ` (${a.detail})` : "";
+  const what = alertTitle(a) + about;
   const parts = [`${what}, rang ${formatDuration((now - a.firedAt) / 1000)} ago`];
   const late = a.firedAt - a.endedAt;
   if (late > 10_000) parts.push(`${formatDuration(late / 1000)} late because the server was restarting`);
   if (!a.ackAt) parts.push("NOT ACKNOWLEDGED, still ringing");
   else if (a.ackBy === "timer changed") parts.push("stopped when the timer was changed or cancelled");
+  else if (a.ackBy === "temperature cleared") parts.push("stopped when the temperature was cleared");
   else if (a.ackBy === "newer alert") parts.push("replaced by a newer alert");
   else {
     const after = formatDuration((a.ackAt - a.firedAt) / 1000);
