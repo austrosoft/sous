@@ -33,7 +33,10 @@
         <span>Sound is off</span>
         <button class="btn" type="button" data-sound>Turn sound on</button>
       </div>
-      <div id="timers" class="timers"></div>
+      <div class="strip">
+        <div id="timers" class="timers"></div>
+        <div id="watches" class="watches"></div>
+      </div>
 
       <main class="main">
         <div class="chef-bar">
@@ -212,6 +215,13 @@
         <button class="btn" type="button" data-adj="300">+5 min</button>
         <button class="btn danger" type="button" id="timer-cancel">Cancel timer</button>
       </div>
+    </section>
+
+    <section id="watch-sheet" class="sheet" hidden>
+      <header><h2 id="watch-title">Watch</h2><button class="btn close" data-close type="button">Close</button></header>
+      <p id="watch-goal" class="hint"></p>
+      <ol id="watch-notes" class="watch-notes"></ol>
+      <button id="watch-stop" class="btn danger" type="button">Stop watching</button>
     </section>
 
     <section id="eye-sheet" class="sheet" hidden>

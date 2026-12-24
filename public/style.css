@@ -340,6 +340,28 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
 .status { width: 8px; height: 8px; border-radius: 50%; background: var(--ring); flex: 0 0 auto; margin: 0 10px 0 4px; box-shadow: 0 0 10px var(--ring); }
 .status.on { background: var(--ok); box-shadow: 0 0 10px var(--ok); }
 
+/* ---- Camera watches ---- */
+.watches { flex: 0 0 auto; display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.watches:empty { display: none; }
+.watch {
+  display: flex; align-items: center; gap: 12px; text-align: left; width: 100%; padding: 9px 18px 10px 14px; cursor: pointer;
+  background: var(--glass); border: 1px solid var(--hair-2); border-radius: var(--radius-s); box-shadow: var(--shadow);
+}
+.watch .w-icon { font-size: 24px; flex: 0 0 auto; }
+.watch .w-body { flex: 1; min-width: 0; }
+.watch .w-head { display: block; font-size: 13px; font-weight: 650; color: var(--muted); }
+.watch .w-note {
+  font-family: var(--round); font-size: clamp(17px, 2.4vh, 24px); font-weight: 650; line-height: 1.2;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.watch .w-next { flex: 0 0 auto; max-width: 84px; text-align: right; font-size: 13px; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; }
+.watch.warn, .watch.failed { border-color: rgba(255, 79, 94, 0.5); background: rgba(255, 79, 94, 0.12); }
+.watch.done { border-color: rgba(63, 217, 154, 0.5); background: rgba(63, 217, 154, 0.1); }
+.watch-notes { list-style: none; margin: 0; padding: 0; color: var(--muted); }
+.watch-notes li { display: flex; gap: 14px; padding: 10px 4px; border-top: 1px solid var(--hair); font-size: 17px; line-height: 1.35; color: var(--text); }
+.watch-notes .wn-at { flex: 0 0 auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+#watch-title { min-width: 0; margin-right: 12px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
 /* ---- Sound off, and the alarm ---- */
 .sound-bar {
   flex: 0 0 auto; display: flex; align-items: center; gap: 10px; margin-bottom: 10px; padding: 6px 6px 6px 18px;
@@ -361,7 +383,12 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
 }
 .alarm-label { font-family: var(--round); font-size: clamp(34px, min(9vw, 12vh), 76px); font-weight: 750; line-height: 1.05; letter-spacing: -0.02em; overflow-wrap: anywhere; }
 .alarm-ago { font-size: clamp(18px, 3vh, 26px); font-weight: 600; opacity: 0.9; font-variant-numeric: tabular-nums; }
+.alarm-detail { font-size: clamp(19px, 3.4vh, 30px); font-weight: 600; line-height: 1.25; }
+.alarm-detail:empty { display: none; }
+.alarm.good { background: rgba(4, 34, 22, 0.72); }
+.alarm-row.good { background: var(--ok-grad); color: #03200f; box-shadow: 0 0 80px -10px rgba(63, 217, 154, 0.8); }
 .alarm-got { margin-top: 12px; background: #fff; color: #b01530; border: 0; font-family: var(--round); font-size: clamp(28px, 5vh, 44px); font-weight: 800; padding: clamp(16px, 3vh, 30px); }
+.alarm-row.good .alarm-got { color: #0b6b43; }
 .alarm-list:has(> :nth-child(2)) .alarm-row { padding: 16px 20px; }
 .alarm-list:has(> :nth-child(2)) .alarm-label { font-size: clamp(26px, 6vh, 44px); }
 .alarm-list:has(> :nth-child(2)) .alarm-got { font-size: clamp(22px, 4vh, 32px); padding: 14px; margin-top: 4px; }
@@ -383,6 +410,16 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
 @media (orientation: landscape) and (max-height: 500px) {
   .screen { padding-top: calc(var(--safe-top) + 8px); padding-bottom: calc(var(--safe-bottom) + 6px); }
   .timers { margin-bottom: 6px; gap: 8px; }
+  /* Height is scarce: timers and watches share a row. */
+  .strip { flex: 0 0 auto; display: flex; gap: 8px; }
+  .strip > * { flex: 1 1 0; min-width: 0; }
+  .watches { margin-bottom: 6px; gap: 6px; }
+  .watch { flex: 1; }
+  .watch { padding: 5px 14px; }
+  .watch .w-icon { font-size: 18px; }
+  .watch .w-head { display: none; }
+  .watch .w-note { font-size: 15px; }
+  .watch .w-next { max-width: none; }
   .sound-bar { margin-bottom: 6px; padding: 3px 3px 3px 14px; font-size: 14px; }
   .sound-bar .btn { padding: 6px 14px; font-size: 14px; }
   .timer { padding: 4px 14px 12px; }
