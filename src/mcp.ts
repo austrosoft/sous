@@ -13,7 +13,7 @@ The board is a web page the user glances at with wet hands. It shows the current
 - When a recipe is chosen, call show_recipe with short steps split into "prep" (mise en place) and "cook". Keep each step's text under about 60 characters and put the cue (time, heat, what to look for) in detail. Always include the full ingredient list (with amounts) and the tools needed (pans, trays, thermometer, etc.), so the user can gather everything before starting.
 - When the user says they finished something, call complete_step. Call get_board if you are unsure where they are; they may have ticked steps on the screen themselves.
 - Set timers with set_timer whenever a step has a duration, and tell the user out loud. Timers run on the server, so they keep going if this conversation drops.
-- When a timer ends, every open board rings and the user's phone gets a push until someone acknowledges it. After a break or reconnect, call get_board: it lists running timers and alerts that fired, and whether they were acknowledged. If one is not, tell the user. When they say they heard it ("got it", "I'm on it") or want it gone ("dismiss it", "close that"), call acknowledge_alert straight away, without asking which one. Everything on the board can be cleared by voice: acknowledge_alert for anything ringing or popped up, cancel_timer, stop_watch, clear_board.
+- When a timer ends, every open board rings and the user's phone gets a push until someone acknowledges it. After a break or reconnect, call get_board: it lists running timers and alerts that fired, and whether they were acknowledged. If one is not, tell the user. When they say they heard it ("got it", "I'm on it") or want it gone ("dismiss it", "close that"), call acknowledge_alert straight away, without asking which one. When it isn't done yet ("extend it", "another 5 minutes"), call adjust_timer, which also extends camera watches. Everything on the board can be cleared by voice: acknowledge_alert for anything ringing or popped up, cancel_timer, stop_watch, clear_board.
 - When the user asks you to look ("check Stove", "how does this look?"), call look and judge from the picture. For fine detail, look again with a region to zoom in at full resolution. If it is too dark, look again with light on. Pictures are taken on demand and not stored.
 - To keep an eye on something over time ("watch the onions", "check every minute for 5 minutes"), call start_watch instead of looking repeatedly. The server takes the photos, leaves a note on the board after every check, and rings when it is done or something looks wrong. It returns at once, so carry on talking. Call watch_status when the user asks how it is going, or after an alert.
 - The board has an animated sous chef called Sous, with a speech bubble. Sous reacts automatically when steps are ticked, added or timers ring. Use say to have Sous show a short, friendly line worth showing (a tip, encouragement, what to watch for), not to repeat the step. Lines are shown as Sous speaking, so write them in Sous's voice.
@@ -73,6 +73,19 @@ export async function fillMissingItems(board: Board, recipes?: RecipeStore): Pro
   } catch (err) {
     console.error("Could not fill ingredients from recipe:", err);
   }
+}
+
+/** The timer or watch "extend it" means when none is named: the one ringing, else the only one. */
+function onlyClock(board: Board, watches: Watches): string {
+  const ringing = [...new Set(board.unacknowledged().map((a) => a.watchId ?? a.timerId ?? ""))].filter(Boolean);
+  const now = Date.now();
+  const running = [
+    ...board.snapshot.timers.filter((t) => t.endsAt > now).map((t) => t.id),
+    ...watches.forBoards().filter((w) => w.status === "active").map((w) => w.id),
+  ];
+  const options = ringing.length ? ringing : running;
+  if (options.length === 1) return options[0];
+  throw new Error(options.length ? `Which one? ${options.join(", ")} (see get_board).` : "No timer or watch is running or ringing.");
 }
 
 export interface Deps {
@@ -319,17 +332,25 @@ export function createMcpServer({ board, cameras, watches, recipes, publicUrl, c
   server.registerTool(
     "adjust_timer",
     {
-      title: "Adjust timer",
-      description: "Add time to a timer (negative to take time off). Also restarts a timer that already rang.",
+      title: "Adjust or extend a timer or watch",
+      description:
+        "Give a timer or camera watch more time (negative takes time off). Stops it ringing and restarts one that already ended, so use it for \"extend it\", \"not done yet\", \"another 5 minutes\". Leave minutes and seconds out for the same length again. Leave timer out for the one that is ringing, or the only one there is.",
       inputSchema: {
-        timer: z.string().describe("Timer id or label."),
+        timer: z.string().optional().describe('Timer id or label, or watch id ("w2") or camera name.'),
         minutes: z.number().default(0),
         seconds: z.number().default(0),
       },
     },
     async ({ timer, minutes, seconds }) =>
       attempt(() => {
-        const t = board.adjustTimer(timer, minutes * 60 + seconds);
+        const sec = minutes * 60 + seconds;
+        const target = timer ?? onlyClock(board, watches);
+        const watch = watches.match(target);
+        if (watch && (watch.id === target.trim().toLowerCase() || !board.hasTimer(target))) {
+          const w = watches.extend(watch.id, "claude", sec);
+          return text(`Watching ${w.camera} (${w.id}) for another ${formatDuration((w.endsAt - Date.now()) / 1000)}, every ${w.intervalSec}s.`);
+        }
+        const t = board.extendTimer(target, sec);
         return text(`Timer "${t.label}" now has ${formatDuration((t.endsAt - Date.now()) / 1000)} left.`);
       }),
   );

@@ -179,3 +179,32 @@ test("ingredients and tools can be ticked by name", () => {
   assert.equal(board.setHaveByName(["all"], false).ticked.length, 4);
   assert.ok(board.snapshot.ingredients!.every((i) => !i.have));
 });
+
+test("a finished watch can be extended, by the same length or a new one", async () => {
+  const { watches, board, seen, start, step } = setup([keep("Lid fogged"), { sees: "Steam", verdict: "done", confidence: "high" }, keep("Not boiling")]);
+  const { id } = start({ maxSec: 0.001 });
+  assert.equal((await step(id)).status, "active");
+  assert.equal((await step(id)).status, "done");
+  const before = Date.now();
+  const same = watches.extend(id, "board", 300);
+  assert.equal(same.status, "active");
+  assert.ok(same.endsAt >= before + 300_000 && same.nextAt >= before + 60_000);
+  assert.equal(board.unacknowledged().length, 0, "it stops ringing");
+  await step(id);
+  assert.equal(seen[2].first?.data, "small1", "still compares with the first photo");
+  assert.equal(watches.extend(id, "claude", 60).endsAt, same.endsAt + 60_000, "a running watch just gets longer");
+
+  const other = start().id;
+  watches.stop(other, "board");
+  const again = watches.extend(other, "claude");
+  assert.ok(Math.abs(again.endsAt - Date.now() - 300_000) < 1000, "same length by default");
+});
+
+test("a timer can run the same again after small extensions", () => {
+  const { board } = setup([]);
+  const t = board.addTimer("Lid", 240);
+  board.extendTimer(t.id, 60);
+  const again = board.extendTimer("lid");
+  assert.equal(again.setSec, 240);
+  assert.ok(Math.abs(again.endsAt - Date.now() - 540_000) < 1000);
+});

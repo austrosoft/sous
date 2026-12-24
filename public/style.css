@@ -393,6 +393,15 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
 .alarm-row.good { background: var(--ok-grad); color: #03200f; box-shadow: 0 0 80px -10px rgba(63, 217, 154, 0.8); }
 .alarm-got { margin-top: 12px; background: #fff; color: #b01530; border: 0; font-family: var(--round); font-size: clamp(28px, 5vh, 44px); font-weight: 800; padding: clamp(16px, 3vh, 30px); }
 .alarm-row.good .alarm-got { color: #0b6b43; }
+.more-time, .alarm-more { display: flex; flex-direction: column; gap: 8px; }
+.quick-time, .own-time { display: flex; flex-wrap: wrap; gap: 8px; }
+.own-time[hidden] { display: none; }
+.more-time .btn { flex: 1 0 auto; padding: 14px 12px; }
+.own-time .input { flex: 1 1 70px; width: 70px; min-width: 0; text-align: center; font-size: 22px; font-weight: 700; }
+.own-time .btn { font-size: 20px; min-width: 56px; }
+.alarm-more { margin-top: 4px; font-size: 16px; font-weight: 650; }
+.alarm-more .btn { background: rgba(0, 0, 0, 0.22); border: 1px solid rgba(255, 255, 255, 0.35); color: inherit; font-size: clamp(17px, 2.6vh, 22px); font-weight: 700; }
+.alarm-more .input { background: #fff; color: #1c1816; border: 0; }
 .alarm-list:has(> :nth-child(2)) .alarm-row { padding: 16px 20px; }
 .alarm-list:has(> :nth-child(2)) .alarm-label { font-size: clamp(26px, 6vh, 44px); }
 .alarm-list:has(> :nth-child(2)) .alarm-got { font-size: clamp(22px, 4vh, 32px); padding: 14px; margin-top: 4px; }
