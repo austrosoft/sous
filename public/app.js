@@ -14,7 +14,9 @@ let ws;
 let state = null;
 let clockSkew = 0; // serverNow - Date.now()
 let reconnectDelay = 500;
-let eye = null; // { stream, name, deviceId, label, photo }
+let eye = null; // { stream, name, deviceId, label, photo, front, withBoard }
+/** Whether this device is only a camera, showing nothing but the eye screen. */
+const eyeOnly = () => Boolean(eye && !eye.withBoard);
 let editingTimer = null;
 let lastHeard = 0; // when the server last sent anything
 let resendAcks = false; // set on (re)connect
@@ -47,6 +49,7 @@ function key() {
 
 function showScreen(id) {
   for (const s of ["login", "board", "eye", "recipes"]) $(s).hidden = s !== id;
+  placeEyeVideo();
 }
 
 $("login-form").addEventListener("submit", (e) => {
@@ -141,7 +144,7 @@ function handle(msg) {
       state.cameras = msg.cameras;
       state.watches = msg.watches ?? [];
       clockSkew = msg.serverNow - Date.now();
-      if (!eye && $("recipes").hidden) showScreen("board");
+      if (!eyeOnly() && $("recipes").hidden) showScreen("board");
       syncGotIt();
       keepAwake();
       render();
@@ -153,7 +156,7 @@ function handle(msg) {
       break;
     }
     case "closePanels":
-      if (eye) break;
+      if (eyeOnly()) break;
       closeSheets();
       if (!$("recipes").hidden) closeRecipes();
       break;
@@ -166,6 +169,7 @@ function handle(msg) {
         saveEye();
         $("eye-name").textContent = msg.name;
         $("eye-status").textContent = "Ready";
+        renderEyeSheet();
       }
       break;
     case "error":
@@ -641,7 +645,7 @@ function renderWatchSheet() {
 // ---- Alarm card: covers whatever is on screen until someone taps "Got it" ----
 
 function renderAlarm() {
-  const items = eye ? [] : ringing();
+  const items = eyeOnly() ? [] : ringing();
   const list = $("alarm-list");
   const rows = new Map([...list.children].map((el) => [el.dataset.key, el]));
   for (const x of items) {
@@ -766,7 +770,7 @@ function chime(good = false) {
 }
 
 function updateAlarm() {
-  const items = eye ? [] : ringing();
+  const items = eyeOnly() ? [] : ringing();
   // Trouble or a timer always wins over good news.
   const sound = !items.length ? null : items.every((x) => x.kind === "done") ? "bing" : "alarm";
   if (sound === alarmSound) return;
@@ -1035,13 +1039,16 @@ function openSheet(id) {
   if (id === "eye-sheet") {
     const cams = state?.cameras ?? [];
     $("eye-cams").textContent = cams.length ? `Already connected: ${cams.join(", ")}` : "";
+    renderEyeSheet();
   }
+  placeEyeVideo();
 }
 
 function closeSheets() {
   for (const s of document.querySelectorAll(".sheet")) s.hidden = true;
   $("sheet-backdrop").hidden = true;
   editingTimer = null;
+  placeEyeVideo();
 }
 
 $("sheet-backdrop").addEventListener("click", closeSheets);
@@ -1108,26 +1115,30 @@ function fitForClaude(w, h) {
 }
 
 function saveEye() {
-  if (eye) localStorage.setItem(EYE_STORE, JSON.stringify({ name: eye.name, deviceId: eye.deviceId }));
+  if (eye) localStorage.setItem(EYE_STORE, JSON.stringify({ name: eye.name, deviceId: eye.deviceId, withBoard: eye.withBoard }));
 }
 
-async function openCamera(deviceId) {
+async function openCamera(deviceId, facingMode = "environment") {
   // Ask for the sensor's full 4:3 size; the browser gives the closest it can.
   const size = { width: { ideal: 4032 }, height: { ideal: 3024 } };
-  const video = deviceId ? { deviceId: { exact: deviceId }, ...size } : { facingMode: { ideal: "environment" }, ...size };
+  const video = deviceId ? { deviceId: { exact: deviceId }, ...size } : { facingMode: { ideal: facingMode }, ...size };
   try {
     return await navigator.mediaDevices.getUserMedia({ video, audio: false });
   } catch (err) {
     if (!deviceId) throw err;
-    return openCamera(); // that lens is gone; fall back to the default back camera
+    return openCamera(undefined, facingMode); // that lens is gone; fall back to the default one
   }
 }
 
-async function startEye(name, deviceId) {
-  closeSheets();
+/**
+ * withBoard keeps the board on screen and the camera running behind it. A
+ * device you read the board on faces you, so that starts on the front camera.
+ */
+async function startEye(name, deviceId, withBoard = false) {
+  if (!eye?.withBoard) closeSheets();
   let stream;
   try {
-    stream = await openCamera(deviceId);
+    stream = await openCamera(deviceId, withBoard ? "user" : "environment");
   } catch (err) {
     toast(`Camera unavailable: ${err.message || err.name}`);
     localStorage.removeItem(EYE_STORE);
@@ -1136,13 +1147,18 @@ async function startEye(name, deviceId) {
   eye?.stream.getTracks().forEach((t) => t.stop());
   const track = stream.getVideoTracks()[0];
   const settings = track.getSettings?.() ?? {};
-  eye = { stream, name, deviceId: settings.deviceId || deviceId, label: track.label, photo: null };
+  eye = { stream, name, deviceId: settings.deviceId || deviceId, label: track.label, photo: null, withBoard };
+  eye.front = settings.facingMode === "user" || /front/i.test(track.label);
   const video = $("eye-video");
+  video.classList.toggle("mirrored", eye.front);
   video.srcObject = stream;
   await video.play().catch(() => {});
   $("eye-name").textContent = name || "Connecting…";
   $("eye-status").textContent = "Connecting…";
-  showScreen("eye");
+  if (!withBoard) showScreen("eye");
+  else if (!$("eye").hidden) showScreen("board");
+  placeEyeVideo();
+  renderEyeSheet();
   updateAlarm();
   renderAlarm();
   keepAwake();
@@ -1174,6 +1190,29 @@ async function setupPhoto(track) {
   }
 }
 
+/**
+ * Beside the board, the live picture sits in the toolbar's Eye button, or
+ * large in the Eye sheet to aim it. It stays on screen everywhere, because
+ * browsers may stop updating a hidden video.
+ */
+function placeEyeVideo() {
+  const video = $("eye-video");
+  const withBoard = Boolean(eye?.withBoard);
+  document.body.classList.toggle("eye-with-board", withBoard);
+  const home = !withBoard ? $("eye") : !$("eye-sheet").hidden ? $("eye-preview") : !$("board").hidden ? $("eye-thumb") : $("eye-corner");
+  if (video.parentElement === home) return;
+  home.prepend(video);
+  if (eye) video.play().catch(() => {}); // moving a video pauses it
+}
+
+/** The Eye sheet either starts a camera or, beside the board, controls it. */
+function renderEyeSheet() {
+  const on = Boolean(eye?.withBoard);
+  $("eye-setup").hidden = on;
+  $("eye-running").hidden = !on;
+  $("eye-title").textContent = on ? `Camera: ${eye.name || "connecting…"}` : "Use this camera";
+}
+
 function showQuality() {
   if (!eye) return;
   const video = $("eye-video");
@@ -1184,16 +1223,24 @@ function showQuality() {
     : video.videoWidth
       ? `Video frame ${video.videoWidth}×${video.videoHeight}`
       : "Video frame";
-  $("eye-quality").textContent = `${eye.label || "Camera"} · ${what}`;
+  setQuality(`${eye.label || "Camera"} · ${what}`);
+}
+
+function setQuality(text) {
+  $("eye-quality").textContent = text;
+  $("eye-running-info").textContent = text;
 }
 
 function stopEye(notify = true) {
   if (!eye) return;
+  const wasOnly = eyeOnly();
   eye.stream.getTracks().forEach((t) => t.stop());
   eye = null;
   localStorage.removeItem(EYE_STORE);
   if (notify) send({ type: "stopEye" });
-  showScreen("board");
+  $("eye-video").srcObject = null;
+  if (wasOnly) showScreen("board");
+  closeSheets();
   render();
 }
 
@@ -1257,7 +1304,7 @@ async function captureFrame(reqId, region, wantLight, wantSmall) {
     send({ type: "frame", reqId, error: "camera not ready" });
     return;
   }
-  const flash = $("eye-flash");
+  const flash = eye.withBoard ? $("eye-btn") : $("eye-flash");
   flash.classList.add("on");
   let unlit = false;
   try {
@@ -1295,7 +1342,7 @@ async function captureFrame(reqId, region, wantLight, wantSmall) {
     const small = wantSmall ? smallCopy(canvas) : undefined;
     const lit = light ? ` with the ${light}` : unlit ? " (no flash or torch on this camera)" : "";
     send({ type: "frame", reqId, data, small, width: w, height: h, source: `${still.source} ${fullW}x${fullH}${lit}`, lens: eye.label });
-    $("eye-quality").textContent = `${eye.label || "Camera"} · ${still.source === "photo" ? "Photo" : "Video frame"} ${fullW}×${fullH}`;
+    setQuality(`${eye.label || "Camera"} · ${still.source === "photo" ? "Photo" : "Video frame"} ${fullW}×${fullH}`);
     $("eye-status").textContent = `Claude looked at ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
   } catch (err) {
     send({ type: "frame", reqId, error: err.message || "capture failed" });
@@ -1326,7 +1373,7 @@ async function nextLens() {
   }
   const i = cams.findIndex((d) => d.deviceId === eye.deviceId);
   const next = cams[(i + 1) % cams.length];
-  await startEye(eye.name, next.deviceId);
+  await startEye(eye.name, next.deviceId, eye.withBoard);
   toast(eye?.label || next.label || "Switched camera");
 }
 
@@ -1335,11 +1382,24 @@ $("eye-form").addEventListener("submit", (e) => {
   unlockAudio();
   startEye($("eye-name-input").value.trim());
 });
-$("eye-stop").addEventListener("click", () => stopEye());
-$("eye-flip").addEventListener("click", nextLens);
-$("eye-rename").addEventListener("click", () => {
-  const name = prompt("Name this eye", eye?.name ?? "");
-  if (name?.trim()) send({ type: "renameEye", name: name.trim() });
+$("eye-with-board").addEventListener("click", () => {
+  unlockAudio();
+  startEye($("eye-name-input").value.trim() || "Counter", undefined, true);
+});
+for (const id of ["eye-stop", "eye-off"]) $(id).addEventListener("click", () => stopEye());
+for (const id of ["eye-flip", "eye-switch"]) $(id).addEventListener("click", nextLens);
+for (const id of ["eye-rename", "eye-rename-here"]) {
+  $(id).addEventListener("click", () => {
+    const name = prompt("Name this eye", eye?.name ?? "");
+    if (name?.trim()) send({ type: "renameEye", name: name.trim() });
+  });
+}
+
+// Switching apps can pause the camera or end it for good.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible" || !eye) return;
+  if (eye.stream.getVideoTracks()[0]?.readyState === "ended") startEye(eye.name, eye.deviceId, eye.withBoard);
+  else $("eye-video").play().catch(() => {});
 });
 
 // ---------------------------------------------------------------------------
@@ -1587,8 +1647,8 @@ const savedEye = localStorage.getItem(EYE_STORE);
 if (savedEye && key()) {
   // Resume as an eye after a reload.
   try {
-    const { name, deviceId } = JSON.parse(savedEye);
-    startEye(name, deviceId);
+    const { name, deviceId, withBoard } = JSON.parse(savedEye);
+    startEye(name, deviceId, withBoard === true);
   } catch {
     localStorage.removeItem(EYE_STORE);
   }

@@ -122,7 +122,7 @@
         <button id="all-btn" class="tool" type="button"><svg class="i" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/></svg><span>Steps</span></button>
         <button id="recipes-btn" class="tool" type="button"><svg class="i" viewBox="0 0 24 24"><path d="M4 19.5V5a2 2 0 012-2h13v15H6a2 2 0 00-2 2zm0 0A2 2 0 006 21.5h13"/><path d="M9 7h6"/></svg><span>Recipes</span></button>
         <button id="timer-btn" class="tool" type="button"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="13.5" r="7.5"/><path d="M12 9.5v4l2.5 2M9.5 2.5h5"/></svg><span>Timer</span></button>
-        <button id="eye-btn" class="tool" type="button"><svg class="i" viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg><span>Eye</span></button>
+        <button id="eye-btn" class="tool" type="button"><span id="eye-thumb" class="eye-thumb"></span><svg class="i" viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg><span>Eye</span></button>
         <span id="status" class="status" title="Connection"></span>
       </nav>
 
@@ -166,6 +166,8 @@
       </div>
       <div id="eye-flash" class="eye-flash"></div>
     </section>
+
+    <div id="eye-corner" class="eye-corner"></div>
 
     <!-- Sheets -->
     <div id="sheet-backdrop" class="backdrop" hidden></div>
@@ -225,13 +227,25 @@
     </section>
 
     <section id="eye-sheet" class="sheet" hidden>
-      <header><h2>Make this an eye</h2><button class="btn close" data-close type="button">Close</button></header>
-      <p class="hint">Prop this device where it can see the pan. Claude can then take a picture when you ask. Keep this page open; the screen stays on.</p>
-      <form id="eye-form" class="row">
-        <input id="eye-name-input" class="input" placeholder="Name, e.g. Stove" maxlength="24" />
-        <button class="btn primary" type="submit">Start camera</button>
-      </form>
-      <p id="eye-cams" class="hint"></p>
+      <header><h2 id="eye-title">Use this camera</h2><button class="btn close" data-close type="button">Close</button></header>
+      <div id="eye-setup" class="eye-setup">
+        <form id="eye-form" class="eye-form">
+          <input id="eye-name-input" class="input" placeholder="Name, e.g. Stove or Counter" maxlength="24" autocomplete="off" />
+          <button id="eye-with-board" class="btn primary" type="button">Keep the board, camera behind it</button>
+          <button class="btn" type="submit">Camera only, full screen</button>
+        </form>
+        <p class="hint">Claude takes a picture when you ask or while it watches something. Keep this page open; the screen stays on.</p>
+        <p id="eye-cams" class="hint"></p>
+      </div>
+      <div id="eye-running" class="eye-running" hidden>
+        <div id="eye-preview" class="eye-preview"></div>
+        <p id="eye-running-info" class="hint"></p>
+        <div class="row">
+          <button id="eye-switch" class="btn" type="button">Switch camera</button>
+          <button id="eye-rename-here" class="btn" type="button">Rename</button>
+          <button id="eye-off" class="btn danger" type="button">Turn off</button>
+        </div>
+      </div>
     </section>
 
     <!-- Timer alarm: over everything until acknowledged -->

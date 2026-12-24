@@ -378,7 +378,7 @@ export function createMcpServer({ board, cameras, watches, recipes, publicUrl, c
     },
     async () => {
       const list = cameras.list();
-      if (!list.length) return text('No cameras connected. On a spare phone, open the Sous page and tap "Make this an eye".');
+      if (!list.length) return text('No cameras connected. On a spare phone, open the Sous page and tap Eye.');
       return text(`Connected cameras: ${list.map((c) => c.name).join(", ")}`);
     },
   );

@@ -89,6 +89,10 @@ A typical session: "Let's make the Hungarian duck." Claude calls `get_recipe` an
 - Browsers block sound until the page is tapped. If the board says **Sound is off**, tap **Turn sound on**: it plays the real alarm once.
 - Keep the board open in the foreground. It asks the screen to stay on, and warns you if the browser won't allow it.
 
+## Board and camera on one device
+
+Tap **Eye** and choose **Keep the board, camera behind it**. The board stays as it is, and the front camera (the one facing you, handy for watching you chop) runs behind it. The live picture sits in the Eye button; tap it to aim, switch camera, rename or turn it off. The page has to stay open and on screen: browsers stop the camera when you switch apps.
+
 ## Tips for the eye phone
 
 - Keep the Sous page open in the foreground. It asks the screen to stay on, but if the phone locks anyway, turn off Auto-Lock while cooking.
