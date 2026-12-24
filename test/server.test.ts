@@ -216,6 +216,21 @@ test("a flip and out chain runs from the board alone", async () => {
   screen.ws.close();
 });
 
+test("wait_for_alert returns when something rings, without blocking other calls", async () => {
+  await call("acknowledge_alert");
+  await call("set_timer", { label: "Eggs", seconds: 2 });
+  const started = Date.now();
+  const waiting = call("wait_for_alert", { max_seconds: 20 });
+  await call("get_board");
+  assert.ok(Date.now() - started < 1000);
+  const [only, ...rest] = (await waiting).body.result.content;
+  assert.match(only.text, /RINGING NOW, tell the user: a\d+ "Eggs" \(timer\), rang 0s ago/);
+  assert.equal(rest.length, 0, "says it once");
+  assert.ok(Date.now() - started < 4000);
+  assert.match((await call("wait_for_alert")).body.result.content[0].text, /"Eggs"/, "still ringing");
+  await call("acknowledge_alert");
+});
+
 // Keep last: it locks this address out.
 test("too many wrong keys lock the address out, even for the right key", async () => {
   for (let i = 0; i < 10; i++) await call("get_board", {}, `wrong-${i}-0123456789abcdef`);

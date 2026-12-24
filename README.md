@@ -72,6 +72,7 @@ The token in the path is the authentication, so treat this URL like a password. 
 | `clear_board` | Empties the board |
 | `set_timer` / `adjust_timer` / `cancel_timer` | Manages timers. `set_timer` takes a duration or a clock time (`at: "19:45"`), and replies say when each one rings. `then` lines up timers that follow ("flip", then "out"): each starts when the one before it is acknowledged. `cancel_timer` without a name stops the ringing or only timer, and drops what was to follow. `adjust_timer` also extends camera watches; without an amount it runs the same length again |
 | `next_timer` | "I flipped early": ends a timer without ringing and starts the one that follows it |
+| `wait_for_alert` | Experimental: stays open until something rings, for up to 220 seconds (Claude drops tool calls at 240), so Claude can speak up by itself |
 | `acknowledge_alert` | Dismisses whatever is ringing (timer or watch) on every board and cancels the repeat push. With nothing ringing, closes panels left open |
 | `list_cameras` | Lists the connected eyes |
 | `look` | Takes one full-resolution photo with an eye and returns it to Claude; `region` zooms into part of the frame at native resolution, `light` turns on the torch or flash for that one shot |

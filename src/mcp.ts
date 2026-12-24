@@ -16,6 +16,7 @@ The board is a web page the user glances at with wet hands. It shows the current
 - When the user says they finished something, call complete_step. Call get_board if you are unsure where they are; they may have ticked steps on the screen themselves.
 - Set timers with set_timer whenever a step has a duration, and tell the user out loud. Timers run on the server, so they keep going if this conversation drops. For a clock time ("ring at quarter to eight") pass at instead of a duration. Replies say when each timer rings and get_board starts with the current time, so you don't need to look the time up.
 - If something is ringing, every tool reply ends with "RINGING NOW, tell the user: ...". Tell the user straight away, before anything else. It stays until the alert is acknowledged.
+- wait_for_alert holds the call open until something rings, so you can speak up yourself. Only use it when the user asks you to wait ("tell me when it rings"): you may not be able to talk or listen while it is open.
 - When one timed thing follows another ("3 minutes, flip, 3 more"), set both at once with set_timer's then. The follow-up starts when the first is acknowledged, because that is when the food is really flipped, on the board or through acknowledge_alert. If the user did it before the timer rang ("I flipped early"), call next_timer. cancel_timer drops the whole chain.
 - When a timer ends, every open board rings and the user's phone gets a push until someone acknowledges it. After a break or reconnect, call get_board: it lists running timers and alerts that fired, and whether they were acknowledged. If one is not, tell the user. When they say they heard it ("got it", "I'm on it") or want it gone ("dismiss it", "close that"), call acknowledge_alert straight away, without asking which one. When it isn't done yet ("extend it", "another 5 minutes"), call adjust_timer, which also extends camera watches. Everything on the board can be cleared by voice: acknowledge_alert for anything ringing or popped up, cancel_timer, stop_watch, clear_board.
 - When the user asks you to look ("check Stove", "how does this look?"), call look and judge from the picture. For fine detail, look again with a region to zoom in at full resolution. If it is too dark, look again with light on. Pictures are taken on demand and not stored.
@@ -102,6 +103,9 @@ function onlyClock(board: Board, watches?: Watches): string {
   throw new Error(`No timer${watches ? " or watch" : ""} is running or ringing.`);
 }
 
+/** Claude gives up on a tool call after 240 seconds, so answer well before. */
+const MAX_WAIT_SEC = 220;
+
 type ToolRun = (...args: unknown[]) => CallToolResult | Promise<CallToolResult>;
 
 export interface Deps {
@@ -121,12 +125,12 @@ export function createMcpServer({ board, cameras, watches, recipes, publicUrl, c
   const readOnly = { readOnlyHint: true, openWorldHint: false };
 
   // Claude can't be told when something rings, so every reply says it.
-  // get_board already lists alerts.
+  // get_board and wait_for_alert already do.
   const registerTool = server.registerTool.bind(server) as (name: string, config: object, run: ToolRun) => RegisteredTool;
   server.registerTool = ((name: string, config: object, run: ToolRun) =>
     registerTool(name, config, async (...args) => {
       const result = await run(...args);
-      const ringing = name === "get_board" ? "" : ringingText(board.unacknowledged());
+      const ringing = name === "get_board" || name === "wait_for_alert" ? "" : ringingText(board.unacknowledged());
       return ringing ? { ...result, content: [...result.content, ...text(ringing).content] } : result;
     })) as typeof server.registerTool;
 
@@ -431,6 +435,26 @@ export function createMcpServer({ board, cameras, watches, recipes, publicUrl, c
         const t = board.cancelTimer(timer ?? onlyClock(board));
         const dropped = t.then?.length ? ` Also dropped: ${t.then.map((f) => `"${f.label}"`).join(", ")}.` : "";
         return text(`Cancelled "${t.label}".${dropped}`);
+      }),
+  );
+
+  server.registerTool(
+    "wait_for_alert",
+    {
+      title: "Wait for something to ring",
+      description:
+        "Holds this call open and returns the moment a timer ends or a camera watch raises an alert, or at once if something is already ringing. " +
+        `Experimental: use it only when the user asks you to wait. ${MAX_WAIT_SEC} seconds is the most one call can wait, because Claude drops tool calls at 240; call it again to wait longer. It never acknowledges anything.`,
+      inputSchema: { max_seconds: z.number().min(5).max(MAX_WAIT_SEC).default(45) },
+      annotations: readOnly,
+    },
+    async ({ max_seconds }, { signal }) =>
+      attempt(async () => {
+        if (await board.waitForAlert(max_seconds * 1000, signal)) return text(ringingText(board.unacknowledged()));
+        const now = Date.now();
+        const next = board.snapshot.timers.filter((t) => t.endsAt > now).sort((a, b) => a.endsAt - b.endsAt)[0];
+        const after = next ? `Next: "${next.label}" in ${formatDuration((next.endsAt - now) / 1000)}.` : "No timer is running.";
+        return text(`Nothing rang in ${formatDuration(max_seconds)}. ${after}`);
       }),
   );
 
