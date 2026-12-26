@@ -35,6 +35,7 @@ See [`.env.example`](.env.example).
 | `SOUS_TOKEN` | yes | Shared secret (6+ characters, longer is safer) for the board, cameras and MCP endpoint. After 10 wrong tries, an address is locked out for 15 minutes |
 | `PORT` | no | Defaults to 3000 |
 | `PUBLIC_URL` | no | Board URL shown to Claude. On Railway it comes from `RAILWAY_PUBLIC_DOMAIN` |
+| `TRUST_PROXY` | no | How many reverse proxies stand in front of Sous, so that the lockout sees the real caller. Not needed on Railway. Default 0: `X-Forwarded-For` is ignored |
 | `DATA_DIR` | no | Keeps the board (`board.json`) and timers, alerts and the cook log (`sous.db`, SQLite) across restarts |
 | `KITCHEN_TZ` | no | Time zone for every clock time Sous writes, default `Europe/Zurich` |
 | `NOTIFY_URL` | no | Phone push when a timer ends: an [ntfy](https://ntfy.sh) topic URL, or any webhook that takes a text body. Use a long random topic, since anyone who knows a public topic can read it |
@@ -138,7 +139,7 @@ npm test          # unit and integration tests
 npm run typecheck
 ```
 
-`src/board.ts` is the board state, `src/clock.ts` handles kitchen clock times, `src/plan.ts` orders several dishes by time, `src/store.ts` saves timers and alerts, `src/alarms.ts` raises alerts and sends pushes through `src/notify.ts`, `src/cameras.ts` is the eye registry and on-demand capture, `src/temps.ts` estimates when a temperature reaches its target, `src/cooklog.ts` words the cook log, `src/guard.ts` warns when an eye drops off or runs low, `src/watches.ts` runs camera watches with `src/vision.ts` judging each photo, `src/recipes.ts` is the GitHub-backed recipe store, `src/mcp.ts` holds the MCP tools, and `src/index.ts` is the HTTP, WebSocket and auth layer. The UI is plain HTML, CSS and JS in `public/` with no build step.
+`src/board.ts` is the board state, `src/clock.ts` handles kitchen clock times, `src/plan.ts` orders several dishes by time, `src/store.ts` saves timers and alerts, `src/alarms.ts` raises alerts and sends pushes through `src/notify.ts`, `src/cameras.ts` is the eye registry and on-demand capture, `src/temps.ts` estimates when a temperature reaches its target, `src/cooklog.ts` words the cook log, `src/guard.ts` warns when an eye drops off or runs low, `src/watches.ts` runs camera watches with `src/vision.ts` judging each photo, `src/recipes.ts` is the GitHub-backed recipe store, `src/lockout.ts` limits wrong keys per address, `src/mcp.ts` holds the MCP tools, and `src/index.ts` is the HTTP, WebSocket and auth layer. The UI is plain HTML, CSS and JS in `public/` with no build step.
 
 ## License
 

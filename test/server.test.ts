@@ -1,6 +1,7 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
+import net from "node:net";
 import { WebSocket } from "ws";
 
 const TOKEN = "test-token-0123456789abcdef";
@@ -287,9 +288,51 @@ test("a dinner is planned back from serving, and two taps shift it once", async 
   screen.ws.close();
 });
 
+/** Opens a raw connection to the server, sends the upgrade request and any extra bytes. */
+function rawUpgrade(path: string, extra?: Buffer): Promise<string> {
+  return new Promise((resolve) => {
+    let reply = "";
+    const socket = net.connect(PORT, "localhost", () => {
+      socket.write(
+        `GET ${path} HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n` +
+          "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+      );
+      if (extra) socket.write(extra);
+    });
+    socket.on("data", (d) => (reply += d.toString("latin1")));
+    socket.on("error", () => {});
+    socket.on("close", () => resolve(reply));
+    setTimeout(() => socket.destroy(), 500);
+  });
+}
+
+test("a malformed WebSocket address does not stop the server", async () => {
+  for (const path of ["//", "//[", "http://["]) assert.match(await rawUpgrade(path), /^HTTP\/1\.1 400/);
+  assert.match(await rawUpgrade("/ws?token=%&http://[::"), /Unauthorized/);
+  assert.equal((await fetch(`${BASE}/health`)).status, 200);
+});
+
+test("a broken WebSocket frame does not stop the server, signed in or not", async () => {
+  const broken = Buffer.from([0xff, 0x80, 0, 0, 0, 0]);
+  await rawUpgrade("/ws?token=nope", broken);
+  await rawUpgrade(`/ws?token=${TOKEN}`, broken);
+  assert.equal((await fetch(`${BASE}/health`)).status, 200);
+});
+
 // Keep last: it locks this address out.
-test("too many wrong keys lock the address out, even for the right key", async () => {
-  for (let i = 0; i < 10; i++) await call("get_board", {}, `wrong-${i}-0123456789abcdef`);
-  const { status } = await call("get_board");
-  assert.equal(status, 429);
+test("too many wrong keys lock the address out, even for the right key or a faked address", async () => {
+  const from = (i: number) => ({ "x-forwarded-for": `198.51.100.${i}` });
+  for (let i = 0; i < 10; i++) {
+    await fetch(`${BASE}/mcp`, { method: "POST", headers: { ...from(i), authorization: `Bearer wrong-${i}` } });
+  }
+  assert.equal((await call("get_board")).status, 429);
+  const battery = await fetch(`${BASE}/api/eye-battery`, {
+    method: "POST",
+    headers: { ...from(50), authorization: `Bearer ${TOKEN}` },
+  });
+  assert.equal(battery.status, 429);
+  const code = await new Promise<number>((resolve) => {
+    new WebSocket(`ws://localhost:${PORT}/ws?token=${TOKEN}`, { headers: from(51) }).on("close", resolve);
+  });
+  assert.equal(code, 4029);
 });
