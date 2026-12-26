@@ -1,4 +1,4 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -88,15 +88,26 @@ function authorize(req: IncomingMessage, ...candidates: unknown[]): "ok" | "bad"
   return "bad";
 }
 
+const sha256 = (text: string) => createHash("sha256").update(text).digest();
+const TOKEN_HASH = sha256(TOKEN);
+
+/** Compares hashes, which are always the same length, so the time taken says nothing about the key. */
 function tokenOk(candidate: unknown): boolean {
-  if (typeof candidate !== "string") return false;
-  const a = Buffer.from(candidate);
-  const b = Buffer.from(TOKEN);
-  return a.length === b.length && timingSafeEqual(a, b);
+  return typeof candidate === "string" && timingSafeEqual(sha256(candidate), TOKEN_HASH);
 }
 
 const app = express();
 app.disable("x-powered-by");
+app.use((_req, res, next) => {
+  res.set({
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Content-Security-Policy": "frame-ancestors 'none'",
+    "Referrer-Policy": "no-referrer",
+    "X-Robots-Tag": "noindex",
+  });
+  next();
+});
 
 app.get("/health", (_req, res) => {
   res.json({ ok: true });
@@ -189,6 +200,7 @@ app.use(
 const http = createServer(app);
 const wss = new WebSocketServer({ server: http, path: "/ws", maxPayload: 10 * 1024 * 1024 });
 const clients = new Set<WebSocket>();
+const AUTH_TIMEOUT_MS = 5000;
 
 function stateMessage(): string {
   return JSON.stringify({
@@ -339,12 +351,34 @@ wss.on("connection", (ws, req) => {
   // connection, and an error nobody listens for stops the whole server. The
   // socket closes itself, so there is nothing else to do.
   ws.on("error", (err) => console.warn("WebSocket error:", err.message));
-  const query = (req.url ?? "").split("?").slice(1).join("?");
-  const result = authorize(req, new URLSearchParams(query).get("token"));
-  if (result !== "ok") {
-    ws.close(result === "locked" ? 4029 : 4001, result === "locked" ? "Too many attempts" : "Unauthorized");
-    return;
+  // The key comes in the first message, not in the address, which ends up in
+  // proxy logs. Until then this connection gets nothing. No key
+  // is not a wrong key: with its own code, a page on a bad connection, or one
+  // loaded before an update, keeps its key and retries.
+  const timeout = setTimeout(() => ws.close(4008, "Sign-in timed out"), AUTH_TIMEOUT_MS);
+  ws.once("close", () => clearTimeout(timeout));
+  ws.once("message", (raw) => {
+    clearTimeout(timeout);
+    if (ws.readyState !== ws.OPEN) return;
+    const key = keyFrom(raw.toString());
+    if (key === undefined) return ws.close(4008, "Sign in first");
+    const result = authorize(req, key);
+    if (result === "ok") serve(ws);
+    else ws.close(result === "locked" ? 4029 : 4001, result === "locked" ? "Too many attempts" : "Unauthorized");
+  });
+});
+
+function keyFrom(raw: string): unknown {
+  try {
+    const msg = JSON.parse(raw) as { type?: unknown; token?: unknown } | null;
+    return msg?.type === "auth" ? msg.token : undefined;
+  } catch {
+    return undefined;
   }
+}
+
+/** A signed-in screen or eye. */
+function serve(ws: WebSocket): void {
   let eyeId: string | undefined;
   let eyeName = "";
   let alive = true;
@@ -420,7 +454,7 @@ wss.on("connection", (ws, req) => {
     clients.delete(ws);
     if (eyeId) cameras.unregister(eyeId, false);
   });
-});
+}
 
 new Alarms(board, notify).start();
 watches.run();

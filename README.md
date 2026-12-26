@@ -89,7 +89,7 @@ The token in the path is the authentication, so treat this URL like a password. 
 | `log_note` / `get_cook_log` | Adds a note to the cook log, or reads the timeline: the current cook (since the last gap of 4 hours or more), or from `since` to `until` |
 | `tick_items` | Ticks ingredients and tools off by name |
 | `list_recipes` / `get_recipe` | Finds (with a loose search) and reads recipes in the repository |
-| `save_recipe` | Commits a recipe, to `wip/` by default |
+| `save_recipe` | Commits a recipe, to `wip/` by default. Never the README or hidden folders |
 | `promote_recipe` | Moves a draft out of `wip/` |
 | `delete_recipe` | Deletes a file (it stays in git history) |
 

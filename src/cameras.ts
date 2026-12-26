@@ -40,6 +40,11 @@ interface Pending {
   eyeId: string;
 }
 
+function parsePicture(url: unknown): { data: string; mimeType: string } | undefined {
+  const match = typeof url === "string" ? /^data:(image\/(?:jpeg|png|webp));base64,(?=.)/.exec(url) : null;
+  return match ? { mimeType: match[1], data: match.input.slice(match[0].length) } : undefined;
+}
+
 /**
  * Devices that registered as "eyes". Frames are requested on demand over the
  * eye's WebSocket and handed straight back to the caller; nothing is stored.
@@ -176,20 +181,16 @@ export class Cameras {
       p.reject(new Error(`Camera error: ${msg.error}`));
       return;
     }
-    let data = typeof msg.data === "string" ? msg.data : "";
-    const match = /^data:(image\/[a-z]+);base64,/.exec(data);
-    const mimeType = match?.[1] ?? "image/jpeg";
-    if (match) data = data.slice(match[0].length);
-    if (!data) {
-      p.reject(new Error("The camera sent an empty picture."));
+    const picture = parsePicture(msg.data);
+    if (!picture) {
+      p.reject(new Error("The camera sent an empty picture, or not a JPEG, PNG or WebP."));
       return;
     }
     p.resolve({
-      data,
-      mimeType,
+      ...picture,
       width: Number(msg.width) || 0,
       height: Number(msg.height) || 0,
-      small: typeof msg.small === "string" ? msg.small.replace(/^data:image\/[a-z]+;base64,/, "") || undefined : undefined,
+      small: parsePicture(msg.small)?.data,
       capturedAt: Date.now(),
       source: typeof msg.source === "string" ? msg.source.slice(0, 80) : undefined,
       lens: typeof msg.lens === "string" ? msg.lens.slice(0, 80) : undefined,

@@ -34,9 +34,22 @@ async function call(name: string, args: object = {}, token = TOKEN) {
   return { status: res.status, body: (await res.json()) as any };
 }
 
+const auth = (token: string) => JSON.stringify({ type: "auth", token });
+
+/** Connects, sends the given first message, and tells how the server closed it and what it said before. */
+function refused(first?: string, headers = {}): Promise<{ code: number; heard: string[] }> {
+  return new Promise((resolve) => {
+    const heard: string[] = [];
+    const ws = new WebSocket(`ws://localhost:${PORT}/ws?token=${TOKEN}`, { headers });
+    ws.on("open", () => first && ws.send(first));
+    ws.on("message", (raw) => heard.push(raw.toString()));
+    ws.on("close", (code) => resolve({ code, heard }));
+  });
+}
+
 function connect(): Promise<{ ws: WebSocket; messages: any[]; next: (type: string) => Promise<any> }> {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(`ws://localhost:${PORT}/ws?token=${TOKEN}`);
+    const ws = new WebSocket(`ws://localhost:${PORT}/ws`);
     const messages: any[] = [];
     const waiters: { type: string; fn: (m: any) => void }[] = [];
     ws.on("message", (raw) => {
@@ -46,7 +59,10 @@ function connect(): Promise<{ ws: WebSocket; messages: any[]; next: (type: strin
       if (i >= 0) waiters.splice(i, 1)[0].fn(m);
     });
     const next = (type: string) => new Promise<any>((fn) => waiters.push({ type, fn }));
-    ws.on("open", () => resolve({ ws, messages, next }));
+    ws.on("open", () => {
+      ws.send(auth(TOKEN));
+      resolve({ ws, messages, next });
+    });
     ws.on("error", reject);
   });
 }
@@ -57,11 +73,26 @@ test("MCP rejects a wrong token", async () => {
 });
 
 test("WebSocket rejects a wrong token", async () => {
-  const code = await new Promise<number>((resolve) => {
-    const ws = new WebSocket(`ws://localhost:${PORT}/ws?token=nope`);
-    ws.on("close", (c) => resolve(c));
-  });
-  assert.equal(code, 4001);
+  assert.deepEqual(await refused(auth("nope")), { code: 4001, heard: [] });
+});
+
+test("WebSocket tells nothing to a screen that has not signed in, and a key in the address does not count", async () => {
+  const action = JSON.stringify({ type: "action", action: "addTimer", label: "Sneaky", seconds: 60 });
+  const [early, silent] = await Promise.all([refused(action), refused()]);
+  assert.deepEqual(early, { code: 4008, heard: [] });
+  assert.deepEqual(silent, { code: 4008, heard: [] });
+  assert.doesNotMatch((await call("get_board")).body.result.content[0].text, /Sneaky/);
+});
+
+test("every page asks not to be framed, sniffed or indexed", async () => {
+  for (const path of ["/", "/app.js", "/health"]) {
+    const { headers } = await fetch(BASE + path);
+    assert.equal(headers.get("x-frame-options"), "DENY");
+    assert.equal(headers.get("content-security-policy"), "frame-ancestors 'none'");
+    assert.equal(headers.get("x-content-type-options"), "nosniff");
+    assert.equal(headers.get("referrer-policy"), "no-referrer");
+    assert.equal(headers.get("x-robots-tag"), "noindex");
+  }
 });
 
 test("Claude's board changes reach screens, and taps reach Claude", async () => {
@@ -308,14 +339,18 @@ function rawUpgrade(path: string, extra?: Buffer): Promise<string> {
 
 test("a malformed WebSocket address does not stop the server", async () => {
   for (const path of ["//", "//[", "http://["]) assert.match(await rawUpgrade(path), /^HTTP\/1\.1 400/);
-  assert.match(await rawUpgrade("/ws?token=%&http://[::"), /Unauthorized/);
+  assert.match(await rawUpgrade("/ws?token=%&http://[::"), /^HTTP\/1\.1 101/);
   assert.equal((await fetch(`${BASE}/health`)).status, 200);
 });
 
 test("a broken WebSocket frame does not stop the server, signed in or not", async () => {
   const broken = Buffer.from([0xff, 0x80, 0, 0, 0, 0]);
-  await rawUpgrade("/ws?token=nope", broken);
-  await rawUpgrade(`/ws?token=${TOKEN}`, broken);
+  await rawUpgrade("/ws", broken);
+  const { ws, next } = await connect();
+  await next("state");
+  const closed = new Promise((resolve) => ws.on("close", resolve));
+  (ws as unknown as { _socket: net.Socket })._socket.write(broken);
+  await closed;
   assert.equal((await fetch(`${BASE}/health`)).status, 200);
 });
 
@@ -331,8 +366,5 @@ test("too many wrong keys lock the address out, even for the right key or a fake
     headers: { ...from(50), authorization: `Bearer ${TOKEN}` },
   });
   assert.equal(battery.status, 429);
-  const code = await new Promise<number>((resolve) => {
-    new WebSocket(`ws://localhost:${PORT}/ws?token=${TOKEN}`, { headers: from(51) }).on("close", resolve);
-  });
-  assert.equal(code, 4029);
+  assert.equal((await refused(auth(TOKEN), from(51))).code, 4029);
 });
