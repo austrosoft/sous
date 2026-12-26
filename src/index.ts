@@ -1,5 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import express, { type Request, type Response } from "express";
@@ -10,6 +10,7 @@ import { Board } from "./board.js";
 import { Cameras } from "./cameras.js";
 import { CameraGuard } from "./guard.js";
 import { KITCHEN_TZ } from "./clock.js";
+import { Lockout, clientAddress, proxyTrust } from "./lockout.js";
 import { createMcpServer, fillMissingItems } from "./mcp.js";
 import { createNotifier } from "./notify.js";
 import { ON_TIME_MS } from "./plan.js";
@@ -75,33 +76,15 @@ cameras.onLeft = (name, onPurpose) => guard.left(name, onPurpose);
 // A board that went up before ingredient lists existed gets them from the recipe file.
 void fillMissingItems(board, recipes);
 
-// Brute-force guard: after too many wrong keys from one address, refuse that
-// address for a while, even with the right key.
-const MAX_FAILURES = 10;
-const LOCKOUT_MS = 15 * 60_000;
-const failures = new Map<string, { count: number; first: number }>();
+const lockout = new Lockout();
+const trust = proxyTrust(env);
 
-function lockedOut(ip: string): boolean {
-  const f = failures.get(ip);
-  if (!f) return false;
-  if (Date.now() - f.first > LOCKOUT_MS) {
-    failures.delete(ip);
-    return false;
-  }
-  return f.count >= MAX_FAILURES;
-}
-
-function recordFailure(ip: string): void {
-  const f = failures.get(ip);
-  if (!f || Date.now() - f.first > LOCKOUT_MS) failures.set(ip, { count: 1, first: Date.now() });
-  else f.count++;
-}
-
-/** Checks a key from a given address, counting failures. */
-function authorize(ip: string, ...candidates: unknown[]): "ok" | "bad" | "locked" {
-  if (lockedOut(ip)) return "locked";
+/** Checks a key from the caller's address, counting failures. */
+function authorize(req: IncomingMessage, ...candidates: unknown[]): "ok" | "bad" | "locked" {
+  const address = clientAddress(req, trust);
+  if (lockout.locked(address)) return "locked";
   if (candidates.some(tokenOk)) return "ok";
-  recordFailure(ip);
+  lockout.fail(address);
   return "bad";
 }
 
@@ -114,7 +97,6 @@ function tokenOk(candidate: unknown): boolean {
 
 const app = express();
 app.disable("x-powered-by");
-app.set("trust proxy", true);
 
 app.get("/health", (_req, res) => {
   res.json({ ok: true });
@@ -148,7 +130,7 @@ function bearerOf(req: Request): string | undefined {
 }
 
 function mcpAuth(req: Request, res: Response): boolean {
-  const result = authorize(req.ip ?? "?", req.params.token, bearerOf(req));
+  const result = authorize(req, req.params.token, bearerOf(req));
   if (result === "ok") return true;
   const locked = result === "locked";
   res
@@ -174,7 +156,7 @@ for (const path of ["/mcp", "/mcp/:token"]) {
 app.post(
   "/api/eye-battery",
   (req, res, next) => {
-    const result = authorize(req.ip ?? "?", bearerOf(req));
+    const result = authorize(req, bearerOf(req));
     if (result === "ok") return next();
     res.status(result === "locked" ? 429 : 401).json({ error: result === "locked" ? "Too many attempts" : "Unauthorized" });
   },
@@ -353,9 +335,12 @@ async function recipeRequest(ws: WebSocket, msg: Record<string, unknown>): Promi
 }
 
 wss.on("connection", (ws, req) => {
-  const url = new URL(req.url ?? "/", "http://localhost");
-  const forwarded = String(req.headers["x-forwarded-for"] ?? "").split(",")[0].trim();
-  const result = authorize(forwarded || req.socket.remoteAddress || "?", url.searchParams.get("token"));
+  // First of all, because a broken frame raises an error even on a refused
+  // connection, and an error nobody listens for stops the whole server. The
+  // socket closes itself, so there is nothing else to do.
+  ws.on("error", (err) => console.warn("WebSocket error:", err.message));
+  const query = (req.url ?? "").split("?").slice(1).join("?");
+  const result = authorize(req, new URLSearchParams(query).get("token"));
   if (result !== "ok") {
     ws.close(result === "locked" ? 4029 : 4001, result === "locked" ? "Too many attempts" : "Unauthorized");
     return;
