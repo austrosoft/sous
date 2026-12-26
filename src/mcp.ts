@@ -7,7 +7,7 @@ import type { Cameras } from "./cameras.js";
 import type { CameraGuard } from "./guard.js";
 import { clockTime, nextClockTime, pastMoment, plannedTime, ringsAt } from "./clock.js";
 import { formatDuration } from "./duration.js";
-import type { RecipeStore } from "./recipes.js";
+import { normalisePath, type RecipeStore } from "./recipes.js";
 import { extractItems } from "./extract.js";
 import { describeWatch, type Watches } from "./watches.js";
 
@@ -837,8 +837,9 @@ export function createMcpServer({ board, cameras, guard, watches, recipes, publi
     },
     async ({ filename, content, folder, message }) =>
       attempt(async () => {
-        const name = filename.replace(new RegExp(`^/?${recipes.wipDir}/`), "");
-        const path = folder === "wip" ? `${recipes.wipDir}/${name}` : name;
+        const name = normalisePath(filename);
+        const draft = `${recipes.wipDir}/`;
+        const path = folder === "wip" ? draft + (name.startsWith(draft) ? name.slice(draft.length) : name) : name;
         const r = await recipes.save(path, content, message ?? `Update ${path}`);
         return text(`Saved ${r.path}. Commit: ${r.commitUrl}`);
       }),

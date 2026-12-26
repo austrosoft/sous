@@ -32,9 +32,11 @@ interface TreeItem {
 }
 
 const API = "https://api.github.com";
+const TIMEOUT_MS = 15_000;
+const MAX_CACHED = 500;
 
 export class RecipeStore {
-  /** File contents by blob sha; blobs are immutable so this never goes stale. */
+  /** File contents by blob sha; blobs are immutable so this never goes stale. Oldest first. */
   private blobCache = new Map<string, string>();
 
   constructor(private readonly cfg: RecipeConfig) {}
@@ -51,7 +53,13 @@ export class RecipeStore {
     };
     if (this.cfg.token) headers.Authorization = `Bearer ${this.cfg.token}`;
     if (init.body) headers["Content-Type"] = "application/json";
-    return fetch(`${API}${path}`, { ...init, headers: { ...headers, ...(init.headers as object) } });
+    return fetch(`${API}${path}`, {
+      ...init,
+      headers: { ...headers, ...(init.headers as object) },
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    }).catch((err) => {
+      throw err?.name === "TimeoutError" ? new Error("GitHub took too long to answer. Try again in a moment.") : err;
+    });
   }
 
   private async ghJson<T>(path: string, init?: RequestInit): Promise<T> {
@@ -92,6 +100,7 @@ export class RecipeStore {
     if (cached !== undefined) return cached;
     const blob = await this.ghJson<{ content: string; encoding: string }>(`/repos/${this.cfg.repo}/git/blobs/${sha}`);
     const text = Buffer.from(blob.content, blob.encoding === "base64" ? "base64" : "utf8").toString("utf8");
+    if (this.blobCache.size >= MAX_CACHED) this.blobCache.delete(this.blobCache.keys().next().value!);
     this.blobCache.set(sha, text);
     return text;
   }
@@ -168,8 +177,7 @@ export class RecipeStore {
 
   /** Create or update a file and commit it. Returns the commit URL. */
   async save(path: string, content: string, message: string): Promise<{ path: string; commitUrl: string }> {
-    const clean = normalisePath(path);
-    if (!clean.toLowerCase().endsWith(".md")) throw new Error("Recipe paths must end in .md");
+    const clean = recipePath(path);
     const branch = await this.branch();
     const sha = await this.currentSha(clean);
     const res = await this.ghJson<{ commit: { html_url: string } }>(
@@ -188,7 +196,7 @@ export class RecipeStore {
   }
 
   async remove(path: string, message: string): Promise<void> {
-    const clean = normalisePath(path);
+    const clean = recipePath(path);
     const branch = await this.branch();
     const sha = await this.currentSha(clean);
     if (!sha) return;
@@ -237,6 +245,15 @@ export function normalisePath(path: string): string {
   if (!clean || clean.split("/").some((part) => part === ".." || part === "." || part === "")) {
     throw new Error(`Invalid path "${path}".`);
   }
+  return clean;
+}
+
+/** A path that recipes may be written to: never the README, and nothing hidden such as .github/. */
+export function recipePath(path: string): string {
+  const clean = normalisePath(path);
+  if (!clean.toLowerCase().endsWith(".md")) throw new Error("Recipe paths must end in .md");
+  if (/(^|\/)readme\.md$/i.test(clean)) throw new Error("The README is not a recipe, so it can't be changed from here.");
+  if (clean.split("/").some((part) => part.startsWith("."))) throw new Error(`Recipes can't go in hidden files or folders ("${clean}").`);
   return clean;
 }
 

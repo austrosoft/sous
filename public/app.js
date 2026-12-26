@@ -71,12 +71,13 @@ function connect() {
     return;
   }
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  const sock = new WebSocket(`${proto}://${location.host}/ws?token=${encodeURIComponent(key())}`);
+  const sock = new WebSocket(`${proto}://${location.host}/ws`);
   ws = sock;
   lastHeard = Date.now();
   let opened = false;
-  ws.onopen = () => {
-    if (ws !== sock) return;
+  // The first message is the key. The server answers with the board's state.
+  ws.onopen = () => sock.send(JSON.stringify({ type: "auth", token: key() }));
+  const signedIn = () => {
     opened = true;
     resendAcks = true;
     reconnectDelay = 500;
@@ -87,6 +88,7 @@ function connect() {
   ws.onmessage = (ev) => {
     if (ws !== sock) return;
     lastHeard = Date.now();
+    if (!opened) signedIn();
     handle(JSON.parse(ev.data));
   };
   ws.onclose = (ev) => {
@@ -2139,6 +2141,7 @@ function markdown(src) {
       const cells = (r) => r.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
       const body = rows.filter((r) => !/^\s*\|[\s:|-]+\|\s*$/.test(r));
       const [head, ...rest] = body;
+      if (!head) continue; // only a separator line
       out.push(
         `<table><thead><tr>${cells(head).map((c) => `<th>${inline(c)}</th>`).join("")}</tr></thead><tbody>` +
           rest.map((r) => `<tr>${cells(r).map((c) => `<td>${inline(c)}</td>`).join("")}</tr>`).join("") +
