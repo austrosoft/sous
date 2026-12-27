@@ -16,7 +16,7 @@ import { createNotifier } from "./notify.js";
 import { ON_TIME_MS } from "./plan.js";
 import { RecipeStore } from "./recipes.js";
 import { Store } from "./store.js";
-import { chooseChecker, tryChecker } from "./vision.js";
+import { chooseChecker, createDescriber, tryChecker } from "./vision.js";
 import { Watches } from "./watches.js";
 
 const env = process.env;
@@ -50,6 +50,8 @@ const notify = env.NOTIFY_URL
   : undefined;
 const cameras = new Cameras();
 const vision = chooseChecker(env);
+// Low token mode: Gemini looks at the photo and Claude gets the words.
+const describe = env.GEMINI_API_KEY ? createDescriber({ apiKey: env.GEMINI_API_KEY, model: "gemini-helium" }) : undefined;
 const watches = new Watches(
   board,
   cameras,
@@ -117,7 +119,7 @@ app.get("/health", (_req, res) => {
 // path: https://host/mcp/<token>. A Bearer header on /mcp also works.
 
 async function handleMcp(req: Request, res: Response) {
-  const server = createMcpServer({ board, cameras, guard, watches, recipes, publicUrl: PUBLIC_URL, closePanels, pushEnabled: !!notify });
+  const server = createMcpServer({ board, cameras, guard, watches, recipes, describe, publicUrl: PUBLIC_URL, closePanels, pushEnabled: !!notify });
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   res.on("close", () => {
     void transport.close();
@@ -207,6 +209,7 @@ function stateMessage(): string {
     board: board.snapshot,
     cameras: cameras.list().map((c) => c.name),
     watches: watches.forBoards(),
+    lowTokenReady: !!describe,
     serverNow: Date.now(),
     timeZone: KITCHEN_TZ,
   });
@@ -251,6 +254,7 @@ type Action =
   | { action: "stopWatch"; watch: string }
   | { action: "pick"; path: string; title: string }
   | { action: "unpick" }
+  | { action: "lowToken"; on: boolean }
   | { action: "have"; kind: string; item: string; have: boolean };
 
 /** Undefined means "the same again". */
@@ -319,6 +323,9 @@ function applyAction(a: Action): void {
       break;
     case "have":
       board.setHave(a.kind === "tools" ? "tools" : "ingredients", String(a.item), !!a.have);
+      break;
+    case "lowToken":
+      if (describe || !a.on) board.setLowToken(!!a.on);
       break;
     case "unpick":
       board.unpick();

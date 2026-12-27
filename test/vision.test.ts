@@ -1,6 +1,6 @@
 import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { chooseChecker, createGeminiChecker, tryChecker } from "../src/vision.ts";
+import { chooseChecker, createDescriber, createGeminiChecker, tryChecker } from "../src/vision.ts";
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -60,4 +60,13 @@ test("Gemini is used when its key is set, Claude when asked for or the only key"
   assert.equal(chooseChecker({ GEMINI_API_KEY: "g", SOUS_VISION_MODEL: "claude-haiku-5-5" }).missingKey, "ANTHROPIC_API_KEY");
   assert.equal(chooseChecker({}).missingKey, "GEMINI_API_KEY");
   assert.equal(chooseChecker({}).check, undefined);
+});
+
+test("a description sends one photo with the question, and stores nothing", async () => {
+  const { sent } = fakeGemini(answer(" Pale onions. "));
+  const describe = createDescriber({ apiKey: "k", model: "gemini-helium" });
+  assert.equal(await describe(photo("a"), "Golden yet?"), "Pale onions.");
+  const { body } = sent[0];
+  assert.equal(body.store, false);
+  assert.deepEqual(body.input.map((p: any) => p.text ?? p.data), ["a", "Golden yet?"]);
 });

@@ -717,6 +717,17 @@ body.all-done::before { background: radial-gradient(closest-side, rgba(63, 217, 
 .eye-thumb video, .eye-corner video { width: 100%; height: 100%; object-fit: cover; display: block; }
 .eye-setup, .eye-form, .eye-running { display: flex; flex-direction: column; gap: 12px; }
 .eye-setup[hidden], .eye-running[hidden] { display: none; }
+.switch-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px; width: 100%; padding: 14px 16px; text-align: left;
+  border: 1px solid var(--hair); border-radius: var(--radius-s); background: var(--glass); color: var(--text); font: inherit; cursor: pointer;
+}
+.switch-row[hidden] { display: none; }
+.switch-row b { display: block; font-size: 17px; }
+.switch-row small { display: block; margin-top: 3px; font-size: 14px; line-height: 1.4; color: var(--muted); }
+.switch-row i { position: relative; flex: 0 0 auto; width: 56px; height: 34px; border-radius: 999px; background: var(--glass-3); transition: background 0.25s var(--ease); }
+.switch-row i::after { content: ""; position: absolute; left: 4px; top: 4px; width: 26px; height: 26px; border-radius: 50%; background: var(--text); transition: transform 0.25s var(--ease); }
+.switch-row[aria-checked="true"] i { background: var(--ok-grad); }
+.switch-row[aria-checked="true"] i::after { transform: translateX(22px); }
 .eye-preview { border-radius: var(--radius-s); overflow: hidden; background: #000; }
 .eye-preview video { display: block; width: 100%; height: min(44dvh, 420px); object-fit: contain; }
 .eye-running .row .btn { flex: 1; }

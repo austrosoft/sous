@@ -144,6 +144,8 @@ export interface BoardState {
   note?: { text: string; at: number } | null;
   /** A recipe someone picked in the board's recipe browser, waiting for Claude to set it up. */
   picked?: { path: string; title: string; at: number } | null;
+  /** When on, look sends Claude a description instead of the photo. A setting, so clearing the board keeps it. */
+  lowToken?: boolean;
   /** Bumped on every change so clients can ignore stale updates. */
   version: number;
 }
@@ -464,6 +466,15 @@ export class Board extends EventEmitter {
     this.commit();
   }
 
+  get lowToken(): boolean {
+    return this.state.lowToken ?? false;
+  }
+
+  setLowToken(on: boolean): void {
+    this.state.lowToken = on;
+    this.commit();
+  }
+
   /** Mark a recipe as chosen on the board, for Claude to turn into steps. */
   pick(path: string, title: string): void {
     const p = path.trim();
@@ -480,7 +491,7 @@ export class Board extends EventEmitter {
 
   clear(): void {
     const timers = this.state.timers;
-    this.state = { ...emptyState(), version: this.state.version };
+    this.state = { ...emptyState(), lowToken: this.state.lowToken, version: this.state.version };
     this.state.timers = timers;
     this.commit();
   }
@@ -917,6 +928,7 @@ export class Board extends EventEmitter {
     const lines: string[] = [this.hasPlan() ? planStatus(ordered, now) : `The time is ${clockTime(now)}.`];
     lines.push(this.state.title ? `Recipe: ${this.state.title}` : "No recipe on the board.");
     if (this.state.recipePath) lines.push(`File: ${this.state.recipePath}`);
+    if (this.lowToken) lines.push("Low token mode is on: look answers in words instead of sending the photo.");
     const current = this.currentStep();
     if (this.dishes.some((d) => d.serveAt !== undefined) || this.dishes.length > 1) {
       lines.push("", "Dishes:", ...this.dishes.map((d) => `- ${dishText(d, this.state.steps)}`));
