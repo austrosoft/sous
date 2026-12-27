@@ -95,7 +95,7 @@ export class Watches extends EventEmitter {
 
   start(input: StartWatch, now = Date.now()): Watch {
     if (!this.check) {
-      throw new Error("The camera watcher needs ANTHROPIC_API_KEY set on the server. Until then, use look to check by hand.");
+      throw new Error("The camera watcher needs GEMINI_API_KEY (or ANTHROPIC_API_KEY) set on the server. Until then, use look to check by hand.");
     }
     if (this.active().length >= MAX_ACTIVE) {
       throw new Error(`Already watching ${MAX_ACTIVE} things. Stop one with stop_watch first.`);

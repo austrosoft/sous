@@ -8,7 +8,7 @@ A cooking companion for Claude. Sous gives Claude a **shared kitchen board** you
 - **Eyes:** open the same page on a spare phone, tap **Eye**, name it (for example *Stove*), and prop it up. When you say "Claude, check Stove", Claude takes one picture and judges it. Pictures are taken only on request, or while a watch you asked for is running, and are never written to disk.
 - **Timers:** set them on the board or by voice through Claude. They run on the server and are saved, so they survive a closed board or a restart. When one ends, every open board rings until someone taps **Got it**, and your phone gets a push (repeated once after 60 seconds).
 - **Temperatures:** read out the probe ("fish is at 122") and the board shows the reading, the target and when it should get there, based on the last few minutes. Tap the card to type a reading. It rings once when the target is reached.
-- **Watching (optional):** say "watch the onions every minute for 5 minutes". The server takes a photo at each interval, compares it with the first and previous ones using a Claude vision model, and leaves a note on the board. Done rings a soft "bing bing"; trouble rings the loud alarm.
+- **Watching (optional):** say "watch the onions every minute for 5 minutes". The server takes a photo at each interval, compares it with the first and previous ones using a vision model (Gemini or Claude), and leaves a note on the board. Done rings a soft "bing bing"; trouble rings the loud alarm.
 - **Cook log:** Sous writes down what really happened: steps, timers, temperatures, camera checks and notes, with kitchen times. Claude uses it to put real timings in the recipe afterwards. Kept for 90 days, without photos.
 - **Recipes (optional):** Claude reads Markdown recipes from a GitHub repository, saves drafts to a `wip/` folder, and promotes them when you're happy with them. On the board, **📖 Recipes** lists everything in the repository (drafts first, then by last made, with the verdict from the recipes README) and shows each one in full. **Cook this** marks a recipe as picked; say "I picked a recipe, let's cook" and Claude turns it into steps.
 
@@ -40,8 +40,9 @@ See [`.env.example`](.env.example).
 | `KITCHEN_TZ` | no | Time zone for every clock time Sous writes, default `Europe/Zurich` |
 | `NOTIFY_URL` | no | Phone push when a timer ends: an [ntfy](https://ntfy.sh) topic URL, or any webhook that takes a text body. Use a long random topic, since anyone who knows a public topic can read it |
 | `NOTIFY_TOKEN` | no | Sent as `Authorization: Bearer …`, for a protected ntfy topic |
-| `ANTHROPIC_API_KEY` | for watching | Lets the server judge photos during a camera watch. Each check is one billed Claude request with up to three photos, which are sent to Anthropic |
-| `SOUS_VISION_MODEL` | no | Model for camera watches, default `claude-opus-5-6` |
+| `GEMINI_API_KEY` | for watching | Lets the server judge photos during a camera watch. Each check is one Gemini request with up to three photos, sent to Google with storage turned off. On Google's free tier, Google may use them to improve its products |
+| `ANTHROPIC_API_KEY` | instead of Gemini | The same with Claude, used when there is no Gemini key or `SOUS_VISION_MODEL` is a Claude model. Photos go to Anthropic |
+| `SOUS_VISION_MODEL` | no | Model for camera watches, default `gemini-3.8-flash` (or `claude-opus-5-6` with only an Anthropic key). `gemini-3.5-flash-lite` is cheaper. The server makes one small test request with it at each start and logs the result |
 | `RECIPES_REPO` | no | `owner/name` of a GitHub repository with Markdown recipes. Without it, the recipe tools are off |
 | `GITHUB_TOKEN` | for private repos or saving | Fine-grained token limited to that repository, with **Contents: Read and write** |
 | `RECIPES_BRANCH` | no | Defaults to the repository's default branch |
