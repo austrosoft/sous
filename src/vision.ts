@@ -50,7 +50,7 @@ interface VisionEnv {
  * fraction of Claude per check; a claude-* SOUS_VISION_MODEL goes to Claude.
  */
 export function chooseChecker(env: VisionEnv): { model: string; check?: Checker; missingKey?: string } {
-  const model = env.SOUS_VISION_MODEL || (env.GEMINI_API_KEY || !env.ANTHROPIC_API_KEY ? "gemini-3.8-flash" : "claude-opus-5-6");
+  const model = env.SOUS_VISION_MODEL || (env.GEMINI_API_KEY || !env.ANTHROPIC_API_KEY ? "gemini-4-hydrogen" : "claude-opus-5-6");
   const claude = model.startsWith("claude");
   const apiKey = claude ? env.ANTHROPIC_API_KEY : env.GEMINI_API_KEY;
   if (!apiKey) return { model, missingKey: claude ? "ANTHROPIC_API_KEY" : "GEMINI_API_KEY" };

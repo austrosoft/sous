@@ -22,7 +22,7 @@ function fakeGemini(...answers: Response[]) {
     sent.push({ headers: init.headers as Record<string, string>, body: JSON.parse(init.body as string) });
     return answers.shift()!;
   }) as typeof fetch;
-  return { sent, check: createGeminiChecker({ apiKey: "k", model: "gemini-3.8-flash", retryMs: 0 }) };
+  return { sent, check: createGeminiChecker({ apiKey: "k", model: "gemini-4-hydrogen", retryMs: 0 }) };
 }
 
 const photo = (data: string) => ({ data, mimeType: "image/jpeg" });
@@ -54,7 +54,7 @@ test("a refused key, a cut-off answer or a made-up verdict is a failed check", a
 
 test("Gemini is used when its key is set, Claude when asked for or the only key", () => {
   const both = { GEMINI_API_KEY: "g", ANTHROPIC_API_KEY: "a" };
-  assert.equal(chooseChecker(both).model, "gemini-3.8-flash");
+  assert.equal(chooseChecker(both).model, "gemini-4-hydrogen");
   assert.equal(chooseChecker({ ANTHROPIC_API_KEY: "a" }).model, "claude-opus-5-6");
   assert.ok(chooseChecker({ ...both, SOUS_VISION_MODEL: "claude-haiku-5-5" }).check);
   assert.equal(chooseChecker({ GEMINI_API_KEY: "g", SOUS_VISION_MODEL: "claude-haiku-5-5" }).missingKey, "ANTHROPIC_API_KEY");
