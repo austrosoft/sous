@@ -147,6 +147,7 @@ function handle(msg) {
       state = msg.board;
       state.cameras = msg.cameras;
       state.watches = msg.watches ?? [];
+      state.lowTokenReady = msg.lowTokenReady === true;
       clockSkew = msg.serverNow - Date.now();
       kitchenTz = msg.timeZone;
       if (!eyeOnly() && $("recipes").hidden) showScreen("board");
@@ -293,6 +294,7 @@ function render() {
   fitCurrent();
   if (!$("steps-sheet").hidden) renderStepsList();
   if (!$("watch-sheet").hidden) renderWatchSheet();
+  renderLowToken();
   renderNotices();
   renderLate();
   renderTimers();
@@ -1660,6 +1662,13 @@ function renderEyeSheet() {
   $("eye-running").hidden = !on;
   $("eye-title").textContent = on ? `Camera: ${eye.name || "connecting…"}` : "Use this camera";
 }
+
+/** The switch shows only when the server has a Gemini key to describe photos with. */
+function renderLowToken() {
+  $("low-token").hidden = !state?.lowTokenReady;
+  $("low-token").setAttribute("aria-checked", String(state?.lowToken === true));
+}
+$("low-token").addEventListener("click", () => act("lowToken", { on: state?.lowToken !== true }));
 
 function showQuality() {
   if (!eye) return;

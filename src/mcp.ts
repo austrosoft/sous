@@ -9,6 +9,7 @@ import { clockTime, nextClockTime, pastMoment, plannedTime, ringsAt } from "./cl
 import { formatDuration } from "./duration.js";
 import { normalisePath, type RecipeStore } from "./recipes.js";
 import { extractItems } from "./extract.js";
+import type { Describer } from "./vision.js";
 import { describeWatch, type Watches } from "./watches.js";
 
 const INSTRUCTIONS = `Sous gives you a shared kitchen board and camera "eyes" while the user cooks.
@@ -24,6 +25,7 @@ The board is a web page the user glances at with wet hands. It shows the current
 - When a timer ends, every open board rings and the user's phone gets a push until someone acknowledges it. After a break or reconnect, call get_board: it lists running timers and alerts that fired, and whether they were acknowledged. If one is not, tell the user. When they say they heard it ("got it", "I'm on it") or want it gone ("dismiss it", "close that"), call acknowledge_alert straight away, without asking which one. When it isn't done yet ("extend it", "another 5 minutes"), call adjust_timer, which also extends camera watches. Everything on the board can be cleared by voice: acknowledge_alert for anything ringing or popped up, cancel_timer, stop_watch, clear_board.
 - When the user reads out a temperature ("fish is at 122"), call log_temp every time, with the target the first time. From the third reading it estimates when the target is reached: pass that range on instead of working out your own. It rings when a reading reaches the target. clear_temp takes it off the board.
 - When the user asks you to look ("check Stove", "how does this look?"), call look and judge from the picture. For fine detail, look again with a region to zoom in at full resolution. If it is too dark, look again with light on. Pictures are taken on demand and not stored.
+- Always pass look a question, the thing the user wants to know. In low token mode Gemini looks at the photo and you get its answer in words, to save the user's Claude usage; pass the answer on as what the camera shows. If the words aren't enough or the user wants you to see it yourself, look again with answer_as "photo". When the user says they are running low on usage, or asks for it, call low_token_mode.
 - If a camera drops off mid-cook or its phone runs low, the board shows a quiet notice and the phone gets one push. get_board and list_cameras show it. Mention it when the user asks you to look or watch.
 - To keep an eye on something over time ("watch the onions", "check every minute for 5 minutes"), call start_watch instead of looking repeatedly. The server takes the photos, leaves a note on the board after every check, and rings when it is done or something looks wrong. It returns at once, so carry on talking. Call watch_status when the user asks how it is going, or after an alert.
 - The board has an animated sous chef called Sous, with a speech bubble. Sous reacts automatically when steps are ticked, added or timers ring. Use say to have Sous show a short, friendly line worth showing (a tip, encouragement, what to watch for), not to repeat the step. Lines are shown as Sous speaking, so write them in Sous's voice.
@@ -128,6 +130,8 @@ export interface Deps {
   guard?: CameraGuard;
   watches: Watches;
   recipes?: RecipeStore;
+  /** Puts a photo into words, for low token mode. */
+  describe?: Describer;
   publicUrl?: string;
   /** Closes any panel or recipe left open on the boards. */
   closePanels?: () => void;
@@ -135,7 +139,7 @@ export interface Deps {
   pushEnabled?: boolean;
 }
 
-export function createMcpServer({ board, cameras, guard, watches, recipes, publicUrl, closePanels, pushEnabled }: Deps): McpServer {
+export function createMcpServer({ board, cameras, guard, watches, recipes, describe, publicUrl, closePanels, pushEnabled }: Deps): McpServer {
   const server = new McpServer({ name: "sous", version: "0.1.0" }, { instructions: INSTRUCTIONS });
   const readOnly = { readOnlyHint: true, openWorldHint: false };
 
@@ -664,7 +668,7 @@ export function createMcpServer({ board, cameras, guard, watches, recipes, publi
         "The eye shoots a full-resolution photo and sends it at the largest size you can see. " +
         "To see fine detail (doneness, browning, bubbles, a thermometer), look again with region set to the part " +
         "of the frame you care about: the crop comes from the full-resolution photo, so it is much sharper than " +
-        "the overview. Pictures are not stored.",
+        "the overview. Pictures are not stored. In low token mode it returns a description instead of the picture.",
       inputSchema: {
         camera: z.string().optional().describe("Camera name, e.g. Stove. Optional when only one is connected."),
         region: regionInput
@@ -677,17 +681,36 @@ export function createMcpServer({ board, cameras, guard, watches, recipes, publi
             "Light the shot with the phone's torch (or flash) just for this picture. Use when the last picture " +
               "was too dark to judge; leave off otherwise, since it can glare on shiny pans and liquids.",
           ),
+        question: z
+          .string()
+          .max(500)
+          .optional()
+          .describe("What to find out, with context, e.g. 'Are the onions deep golden all over? They have cooked 20 min in butter.'"),
+        answer_as: z
+          .enum(["photo", "text"])
+          .optional()
+          .describe("photo: see it yourself. text: a description by Gemini, far fewer tokens. Leave out to follow low token mode."),
       },
       annotations: readOnly,
     },
-    async ({ camera, region, light }) => {
+    async ({ camera, region, light, question, answer_as }) => {
       try {
+        const inWords = answer_as ? answer_as === "text" : board.lowToken && !!describe;
+        if (inWords && !describe) throw new Error("Descriptions need GEMINI_API_KEY set on the server. Look with answer_as photo.");
         const frame = await cameras.capture(camera, region, light ?? false);
         const parts = [`From ${frame.camera}`];
         if (frame.lens) parts.push(`(${frame.lens})`);
         parts.push(`at ${clockTime(frame.capturedAt)}: ${frame.width}x${frame.height}`);
         if (frame.source) parts.push(`from a ${frame.source}`);
         if (region) parts.push(`zoomed to x=${region.x} y=${region.y} w=${region.width} h=${region.height}`);
+        if (inWords) {
+          try {
+            return text(`Described by Gemini, you have not seen the photo. ${parts.join(" ")}.\n\n${await describe!(frame, question)}`);
+          } catch (err) {
+            console.error("[look] description failed:", err instanceof Error ? err.message : err);
+            throw new Error("The photo was taken, but Gemini couldn't describe it. Look again with answer_as photo to see it yourself.");
+          }
+        }
         return {
           content: [
             { type: "image" as const, data: frame.data, mimeType: frame.mimeType },
@@ -701,6 +724,23 @@ export function createMcpServer({ board, cameras, guard, watches, recipes, publi
   );
 
   // ---- Watches -----------------------------------------------------------
+
+  server.registerTool(
+    "low_token_mode",
+    {
+      title: "Low token mode",
+      description:
+        "Turn low token mode on or off. When on, look has Gemini describe the photo and returns only the words, which saves the user's Claude usage. " +
+        "It stays as set until changed, here or on the board. You can't see how much usage is left, so go by what the user says.",
+      inputSchema: { on: z.boolean() },
+    },
+    async ({ on }) =>
+      attempt(() => {
+        if (on && !describe) throw new Error("Low token mode needs GEMINI_API_KEY set on the server.");
+        board.setLowToken(on);
+        return text(on ? "Low token mode is on: look now answers in words." : "Low token mode is off: look sends you the photo.");
+      }),
+  );
 
   server.registerTool(
     "start_watch",

@@ -40,7 +40,7 @@ See [`.env.example`](.env.example).
 | `KITCHEN_TZ` | no | Time zone for every clock time Sous writes, default `Europe/Zurich` |
 | `NOTIFY_URL` | no | Phone push when a timer ends: an [ntfy](https://ntfy.sh) topic URL, or any webhook that takes a text body. Use a long random topic, since anyone who knows a public topic can read it |
 | `NOTIFY_TOKEN` | no | Sent as `Authorization: Bearer …`, for a protected ntfy topic |
-| `GEMINI_API_KEY` | for watching | Lets the server judge photos during a camera watch. Each check is one Gemini request with up to three photos, sent to Google with storage turned off. On Google's free tier, Google may use them to improve its products |
+| `GEMINI_API_KEY` | for watching and low token mode | Lets the server judge photos during a camera watch. Each check is one Gemini request with up to three photos, sent to Google with storage turned off. On Google's free tier, Google may use them to improve its products |
 | `ANTHROPIC_API_KEY` | instead of Gemini | The same with Claude, used when there is no Gemini key or `SOUS_VISION_MODEL` is a Claude model. Photos go to Anthropic |
 | `SOUS_VISION_MODEL` | no | Model for camera watches, default `gemini-4-hydrogen` (or `claude-opus-5-6` with only an Anthropic key). `gemini-3.5-flash-lite` is cheaper. The server makes one small test request with it at each start and logs the result |
 | `RECIPES_REPO` | no | `owner/name` of a GitHub repository with Markdown recipes. Without it, the recipe tools are off |
@@ -83,7 +83,8 @@ The token in the path is the authentication, so treat this URL like a password. 
 | `log_temp` / `clear_temp` | Notes a temperature and its target. From the third reading it replies with the rise per minute and a range for when the target is reached. `clear_temp` takes it off the board |
 | `acknowledge_alert` | Dismisses whatever is ringing (timer or watch) on every board and cancels the repeat push. With nothing ringing, closes panels left open |
 | `list_cameras` | Lists the connected eyes, and any lost in the last hour |
-| `look` | Takes one full-resolution photo with an eye and returns it to Claude; `region` zooms into part of the frame at native resolution, `light` turns on the torch or flash for that one shot |
+| `look` | Takes one full-resolution photo with an eye and returns it to Claude; `region` zooms into part of the frame at native resolution, `light` turns on the torch or flash for that one shot. `answer_as: "text"` has Gemini answer `question` in words instead |
+| `low_token_mode` | Makes `look` answer in words by default, to save Claude usage. Also a switch under **Eye** on the board. Needs `GEMINI_API_KEY` |
 | `start_watch` | Watches something through an eye: checks at an interval, leaves a note on the board each time, and rings when it is done, looks wrong, can't be seen or time runs out |
 | `watch_status` | Latest verdict, history and latest photo of a watch |
 | `stop_watch` | Stops a watch, or all of them, and clears it off the board |
