@@ -16,7 +16,7 @@ import { createNotifier } from "./notify.js";
 import { ON_TIME_MS } from "./plan.js";
 import { RecipeStore } from "./recipes.js";
 import { Store } from "./store.js";
-import { chooseChecker, createDescriber, tryChecker } from "./vision.js";
+import { chooseChecker, createDescriber, Gemini, geminiKeys, tryChecker } from "./vision.js";
 import { Watches } from "./watches.js";
 
 const env = process.env;
@@ -49,9 +49,14 @@ const notify = env.NOTIFY_URL
   ? createNotifier({ url: env.NOTIFY_URL, token: env.NOTIFY_TOKEN || undefined, clickUrl: PUBLIC_URL })
   : undefined;
 const cameras = new Cameras();
-const vision = chooseChecker(env);
+const gemini = new Gemini(geminiKeys(env));
+gemini.onProblem = (problem) => {
+  if (problem) board.addNotice("gemini", "gemini", `${problem}: camera watches and low token mode need it`);
+  else board.clearNotice("gemini", "gemini");
+};
+const vision = chooseChecker(env, gemini);
 // Low token mode: Gemini looks at the photo and Claude gets the words.
-const describe = env.GEMINI_API_KEY ? createDescriber({ apiKey: env.GEMINI_API_KEY, model: "gemini-helium" }) : undefined;
+const describe = geminiKeys(env).length ? createDescriber(gemini, "gemini-helium") : undefined;
 const watches = new Watches(
   board,
   cameras,

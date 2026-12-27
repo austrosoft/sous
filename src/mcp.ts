@@ -9,7 +9,7 @@ import { clockTime, nextClockTime, pastMoment, plannedTime, ringsAt } from "./cl
 import { formatDuration } from "./duration.js";
 import { normalisePath, type RecipeStore } from "./recipes.js";
 import { extractItems } from "./extract.js";
-import type { Describer } from "./vision.js";
+import { type Describer, GeminiUnavailable } from "./vision.js";
 import { describeWatch, type Watches } from "./watches.js";
 
 const INSTRUCTIONS = `Sous gives you a shared kitchen board and camera "eyes" while the user cooks.
@@ -708,7 +708,8 @@ export function createMcpServer({ board, cameras, guard, watches, recipes, descr
             return text(`Described by Gemini, you have not seen the photo. ${parts.join(" ")}.\n\n${await describe!(frame, question)}`);
           } catch (err) {
             console.error("[look] description failed:", err instanceof Error ? err.message : err);
-            throw new Error("The photo was taken, but Gemini couldn't describe it. Look again with answer_as photo to see it yourself.");
+            const why = err instanceof GeminiUnavailable ? ` ${err.message}, tell the user.` : "";
+            throw new Error(`The photo was taken, but Gemini couldn't describe it.${why} Look again with answer_as photo to see it yourself.`);
           }
         }
         return {

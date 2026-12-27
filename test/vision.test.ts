@@ -1,6 +1,6 @@
 import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { chooseChecker, createDescriber, createGeminiChecker, tryChecker } from "../src/vision.ts";
+import { chooseChecker, createDescriber, createGeminiChecker, Gemini, geminiKeys, GeminiUnavailable, tryChecker } from "../src/vision.ts";
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -22,7 +22,7 @@ function fakeGemini(...answers: Response[]) {
     sent.push({ headers: init.headers as Record<string, string>, body: JSON.parse(init.body as string) });
     return answers.shift()!;
   }) as typeof fetch;
-  return { sent, check: createGeminiChecker({ apiKey: "k", model: "gemini-4-hydrogen", retryMs: 0 }) };
+  return { sent, check: createGeminiChecker(new Gemini([{ name: "A", key: "k" }], 0), "gemini-4-hydrogen") };
 }
 
 const photo = (data: string) => ({ data, mimeType: "image/jpeg" });
@@ -47,7 +47,7 @@ test("a busy Gemini is asked once more", async () => {
 });
 
 test("a refused key, a cut-off answer or a made-up verdict is a failed check", async () => {
-  await assert.rejects(tryChecker(fakeGemini(new Response("API key not valid", { status: 400 })).check), /400: API key not valid/);
+  await assert.rejects(tryChecker(fakeGemini(new Response("API key not valid", { status: 400 })).check), /doesn't accept the key/);
   await assert.rejects(tryChecker(fakeGemini(answer("{", "incomplete")).check), /incomplete/);
   await assert.rejects(tryChecker(fakeGemini(answer(JSON.stringify({ ...verdict, verdict: "burnt" }))).check));
 });
@@ -64,9 +64,32 @@ test("Gemini is used when its key is set, Claude when asked for or the only key"
 
 test("a description sends one photo with the question, and stores nothing", async () => {
   const { sent } = fakeGemini(answer(" Pale onions. "));
-  const describe = createDescriber({ apiKey: "k", model: "gemini-helium" });
+  const describe = createDescriber(new Gemini([{ name: "A", key: "k" }]), "gemini-helium");
   assert.equal(await describe(photo("a"), "Golden yet?"), "Pale onions.");
   const { body } = sent[0];
   assert.equal(body.store, false);
   assert.deepEqual(body.input.map((p: any) => p.text ?? p.data), ["a", "Golden yet?"]);
+});
+
+test("the primary key goes first, and the other takes over when it is out of credits or removed", async () => {
+  const env = { GEMINI_API_KEY: "old", GEMINI_API_KEY_PRIMARY: "new" };
+  assert.deepEqual(geminiKeys(env).map((k) => k.key), ["new", "old"]);
+  assert.deepEqual(geminiKeys({ GEMINI_API_KEY: "old" }).map((k) => k.key), ["old"]);
+  assert.ok(chooseChecker({ GEMINI_API_KEY_PRIMARY: "new" }).check);
+
+  const broke = () => new Response("Your prepayment credits are depleted.", { status: 402 });
+  const { sent } = fakeGemini(answer("one"), broke(), answer("two"), broke(), broke(), broke(), broke(), answer("three"));
+  const gemini = new Gemini(geminiKeys(env), 0);
+  const problems: (string | undefined)[] = [];
+  gemini.onProblem = (p) => problems.push(p);
+  const ask = () => gemini.ask("m", "test", {});
+  assert.equal(await ask(), "one");
+  assert.equal(await ask(), "two");
+  assert.deepEqual(problems, []);
+  await assert.rejects(ask(), GeminiUnavailable);
+  await assert.rejects(ask(), /out of credits/);
+  assert.deepEqual(problems, ["Gemini is out of credits"]);
+  assert.equal(await ask(), "three");
+  assert.deepEqual(problems, ["Gemini is out of credits", undefined]);
+  assert.deepEqual(sent.map((s) => s.headers["x-goog-api-key"]), ["new", "new", "old", "new", "old", "new", "old", "new"]);
 });

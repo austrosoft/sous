@@ -3,7 +3,7 @@ import type { Board } from "./board.js";
 import { formatDuration } from "./duration.js";
 import type { Cameras, Frame, Region } from "./cameras.js";
 import type { Store } from "./store.js";
-import type { Checker, CheckResult, Photo } from "./vision.js";
+import { type Checker, type CheckResult, GeminiUnavailable, type Photo } from "./vision.js";
 
 export type Verdict = CheckResult["verdict"] | "failed";
 
@@ -12,6 +12,8 @@ export interface WatchNote {
   verdict: Verdict;
   text: string;
   confidence?: CheckResult["confidence"];
+  /** The check failed in a way that the next one will too. */
+  blocked?: boolean;
 }
 
 export type WatchStatus = "active" | "done" | "ended" | "stopped";
@@ -262,7 +264,9 @@ export class Watches extends EventEmitter {
       return { at: Date.now(), verdict, text: r.sees.trim().slice(0, 200), confidence: r.confidence };
     } catch (err) {
       console.error(`[watch] ${watch.id} check failed:`, err instanceof Error ? err.message : err);
-      return { at: Date.now(), verdict: "failed", text: "Took a picture, but the check didn't work." };
+      const blocked = err instanceof GeminiUnavailable;
+      const why = blocked ? `${err.message}.` : "the check didn't work.";
+      return { at: Date.now(), verdict: "failed", text: `Took a picture, but ${why}`, blocked: blocked || undefined };
     } finally {
       photos.first ??= small;
       photos.previous = small;
@@ -284,7 +288,8 @@ export class Watches extends EventEmitter {
     }
     const lastFew = watch.notes.slice(-FAILURES_BEFORE_ALERT - 1);
     const failures = lastFew.length - 1 - lastFew.findLastIndex((n) => n.verdict !== "failed");
-    if (failures === FAILURES_BEFORE_ALERT) {
+    // No point in waiting for a third failure when nothing can work.
+    if (note.blocked ? !previous?.blocked : failures === FAILURES_BEFORE_ALERT) {
       this.board.raiseWatchAlert("lost", watch.id, watch.camera, `I can't see. ${note.text}`);
     }
 

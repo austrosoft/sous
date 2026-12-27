@@ -41,6 +41,7 @@ See [`.env.example`](.env.example).
 | `NOTIFY_URL` | no | Phone push when a timer ends: an [ntfy](https://ntfy.sh) topic URL, or any webhook that takes a text body. Use a long random topic, since anyone who knows a public topic can read it |
 | `NOTIFY_TOKEN` | no | Sent as `Authorization: Bearer …`, for a protected ntfy topic |
 | `GEMINI_API_KEY` | for watching and low token mode | Lets the server judge photos during a camera watch. Each check is one Gemini request with up to three photos, sent to Google with storage turned off. On Google's free tier, Google may use them to improve its products |
+| `GEMINI_API_KEY_PRIMARY` | no | A second Gemini key, used first. When it is out of credits, refused or removed, `GEMINI_API_KEY` takes over. When neither has credits, the board says so and a running watch rings |
 | `ANTHROPIC_API_KEY` | instead of Gemini | The same with Claude, used when there is no Gemini key or `SOUS_VISION_MODEL` is a Claude model. Photos go to Anthropic |
 | `SOUS_VISION_MODEL` | no | Model for camera watches, default `gemini-4-hydrogen` (or `claude-opus-5-6` with only an Anthropic key). `gemini-3.5-flash-lite` is cheaper. The server makes one small test request with it at each start and logs the result |
 | `RECIPES_REPO` | no | `owner/name` of a GitHub repository with Markdown recipes. Without it, the recipe tools are off |
