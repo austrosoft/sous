@@ -146,7 +146,7 @@ test("watches survive a restart, and need a key", () => {
   const noKey = new Watches(again.board, { resolveEye: () => ({}) as never, capture: async () => ({}) as never }, new Store());
   assert.throws(
     () => noKey.start({ brief: "x", doneWhen: "x", warnWhen: "x", intervalSec: 60, startAfterSec: 0, maxSec: 60, light: false }),
-    /ANTHROPIC_API_KEY/,
+    /GEMINI_API_KEY/,
   );
 });
 

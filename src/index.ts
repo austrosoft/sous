@@ -16,7 +16,7 @@ import { createNotifier } from "./notify.js";
 import { ON_TIME_MS } from "./plan.js";
 import { RecipeStore } from "./recipes.js";
 import { Store } from "./store.js";
-import { createChecker } from "./vision.js";
+import { chooseChecker, tryChecker } from "./vision.js";
 import { Watches } from "./watches.js";
 
 const env = process.env;
@@ -49,13 +49,12 @@ const notify = env.NOTIFY_URL
   ? createNotifier({ url: env.NOTIFY_URL, token: env.NOTIFY_TOKEN || undefined, clickUrl: PUBLIC_URL })
   : undefined;
 const cameras = new Cameras();
+const vision = chooseChecker(env);
 const watches = new Watches(
   board,
   cameras,
   store,
-  env.ANTHROPIC_API_KEY
-    ? createChecker({ apiKey: env.ANTHROPIC_API_KEY, model: env.SOUS_VISION_MODEL || "claude-opus-5-6" })
-    : undefined,
+  vision.check,
 );
 const recipes = env.RECIPES_REPO
   ? new RecipeStore({
@@ -465,5 +464,12 @@ http.listen(PORT, () => {
   if (PUBLIC_URL) console.log(`Board: ${PUBLIC_URL}`);
   if (!recipes) console.log("RECIPES_REPO not set: recipe tools are disabled.");
   if (!notify) console.log("NOTIFY_URL not set: no phone pushes when a timer ends.");
-  if (!env.ANTHROPIC_API_KEY) console.log("ANTHROPIC_API_KEY not set: the camera watcher is off.");
+  if (vision.missingKey) console.log(`${vision.missingKey} not set: the camera watcher is off.`);
+  if (vision.check) {
+    // Find a bad key or model now, not in the middle of cooking.
+    tryChecker(vision.check).then(
+      (r) => console.log(`Camera watcher ready: ${vision.model} said "${r.sees}" (${r.verdict})`),
+      (err) => console.error(`Camera watcher NOT working with ${vision.model}:`, err instanceof Error ? err.message : err),
+    );
+  }
 });
