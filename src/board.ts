@@ -114,11 +114,11 @@ export interface Alert {
   ackBy?: AckBy;
 }
 
-/** Something worth knowing about a camera that doesn't need the alarm. Stays until it is solved or dismissed. */
+/** Something worth knowing about a camera, or Gemini, that doesn't need the alarm. Stays until it is solved or dismissed. */
 export interface Notice {
   id: string;
-  kind: "gone" | "battery";
-  /** The camera's name in lower case. */
+  kind: "gone" | "battery" | "gemini";
+  /** The camera's name in lower case, or "gemini". */
   camera: string;
   text: string;
   at: number;

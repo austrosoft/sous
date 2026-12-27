@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Board } from "../src/board.ts";
 import { Store } from "../src/store.ts";
-import type { CheckInput, CheckResult } from "../src/vision.ts";
+import { type CheckInput, type CheckResult, GeminiUnavailable } from "../src/vision.ts";
 import { describeWatch, Watches } from "../src/watches.ts";
 
 type Answer = CheckResult | Error;
@@ -217,4 +217,19 @@ test("boards learn when the last photo was taken, never the photo itself", async
   const shown = watches.forBoards()[0];
   assert.equal(shown.photoAt, watches.latestPhoto(id)?.capturedAt);
   assert.doesNotMatch(JSON.stringify(shown), /full1|small1/);
+});
+
+test("a watch rings at once when Gemini is out of credits, and only once", async () => {
+  const broke = () => new GeminiUnavailable("Gemini is out of credits");
+  const { board, start, step } = setup([keep("Pale"), broke(), broke(), broke()]);
+  const { id } = start();
+  await step(id);
+  assert.equal(board.unacknowledged().length, 0);
+  await step(id);
+  const [alert] = board.unacknowledged();
+  assert.match(alert.detail!, /Gemini is out of credits/);
+  board.acknowledge(alert.id, "board");
+  await step(id);
+  await step(id);
+  assert.equal(board.unacknowledged().length, 0);
 });

@@ -387,7 +387,7 @@ function renderNotices() {
       const el = document.createElement("div");
       el.className = "notice";
       const text = document.createElement("span");
-      text.textContent = `${n.kind === "battery" ? "🪫" : "📷"} ${n.text}`;
+      text.textContent = `${{ battery: "🪫", gemini: "⚠️" }[n.kind] ?? "📷"} ${n.text}`;
       const ok = document.createElement("button");
       ok.type = "button";
       ok.className = "btn";
