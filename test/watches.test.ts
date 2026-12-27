@@ -220,14 +220,14 @@ test("boards learn when the last photo was taken, never the photo itself", async
 });
 
 test("a watch rings at once when Gemini is out of credits, and only once", async () => {
-  const broke = () => new GeminiUnavailable("Gemini is out of credits");
+  const broke = () => new GeminiUnavailable("out of credits", true);
   const { board, start, step } = setup([keep("Pale"), broke(), broke(), broke()]);
   const { id } = start();
   await step(id);
   assert.equal(board.unacknowledged().length, 0);
   await step(id);
   const [alert] = board.unacknowledged();
-  assert.match(alert.detail!, /Gemini is out of credits/);
+  assert.match(alert.detail!, /Gemini isn't working \(out of credits\)/);
   board.acknowledge(alert.id, "board");
   await step(id);
   await step(id);

@@ -1,6 +1,6 @@
 import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { chooseChecker, createDescriber, createGeminiChecker, Gemini, geminiKeys, GeminiUnavailable, tryChecker } from "../src/vision.ts";
+import { chooseChecker, createDescriber, createGeminiChecker, Gemini, geminiKeys, type GeminiOutage, GeminiUnavailable, tryChecker } from "../src/vision.ts";
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -47,7 +47,7 @@ test("a busy Gemini is asked once more", async () => {
 });
 
 test("a refused key, a cut-off answer or a made-up verdict is a failed check", async () => {
-  await assert.rejects(tryChecker(fakeGemini(new Response("API key not valid", { status: 400 })).check), /doesn't accept the key/);
+  await assert.rejects(tryChecker(fakeGemini(new Response("API key not valid", { status: 400 })).check), /key not accepted/);
   await assert.rejects(tryChecker(fakeGemini(answer("{", "incomplete")).check), /incomplete/);
   await assert.rejects(tryChecker(fakeGemini(answer(JSON.stringify({ ...verdict, verdict: "burnt" }))).check));
 });
@@ -71,25 +71,48 @@ test("a description sends one photo with the question, and stores nothing", asyn
   assert.deepEqual(body.input.map((p: any) => p.text ?? p.data), ["a", "Golden yet?"]);
 });
 
-test("the primary key goes first, and the other takes over when it is out of credits or removed", async () => {
+test("the primary key goes first, and any failure hands over to the second key", async () => {
   const env = { GEMINI_API_KEY: "old", GEMINI_API_KEY_PRIMARY: "new" };
   assert.deepEqual(geminiKeys(env).map((k) => k.key), ["new", "old"]);
   assert.deepEqual(geminiKeys({ GEMINI_API_KEY: "old" }).map((k) => k.key), ["old"]);
   assert.ok(chooseChecker({ GEMINI_API_KEY_PRIMARY: "new" }).check);
 
   const broke = () => new Response("Your prepayment credits are depleted.", { status: 402 });
-  const { sent } = fakeGemini(answer("one"), broke(), answer("two"), broke(), broke(), broke(), broke(), answer("three"));
+  const busy = () => new Response("busy", { status: 503 });
+  const outages: (GeminiOutage | undefined)[] = [];
+  const run = async (...answers: Response[]) => {
+    const { sent } = fakeGemini(...answers);
+    const result = await gemini.ask("m", "test", {}).catch((e) => e);
+    return [result, sent.map((s) => s.headers["x-goog-api-key"]).join()];
+  };
   const gemini = new Gemini(geminiKeys(env), 0);
-  const problems: (string | undefined)[] = [];
-  gemini.onProblem = (p) => problems.push(p);
-  const ask = () => gemini.ask("m", "test", {});
-  assert.equal(await ask(), "one");
-  assert.equal(await ask(), "two");
-  assert.deepEqual(problems, []);
-  await assert.rejects(ask(), GeminiUnavailable);
-  await assert.rejects(ask(), /out of credits/);
-  assert.deepEqual(problems, ["Gemini is out of credits"]);
-  assert.equal(await ask(), "three");
-  assert.deepEqual(problems, ["Gemini is out of credits", undefined]);
-  assert.deepEqual(sent.map((s) => s.headers["x-goog-api-key"]), ["new", "new", "old", "new", "old", "new", "old", "new"]);
+  gemini.onOutage = (o) => outages.push(o);
+
+  assert.deepEqual(await run(answer("one")), ["one", "new"]);
+  assert.deepEqual(await run(broke(), answer("two")), ["two", "new,old"]);
+  assert.deepEqual(await run(broke(), answer("two")), ["two", "new,old"]);
+  assert.deepEqual(await run(busy(), busy(), answer("three")), ["three", "new,new,old"]);
+  const [dead, tried] = await run(broke(), broke());
+  assert.ok(dead instanceof GeminiUnavailable && dead.lasting);
+  assert.equal(tried, "new,old");
+  const [blip] = await run(busy(), busy(), broke());
+  assert.ok(blip instanceof GeminiUnavailable && !blip.lasting);
+  assert.deepEqual(await run(answer("four")), ["four", "new"]);
+  assert.deepEqual(outages, [
+    undefined,
+    { down: false, reason: "out of credits" },
+    { down: false, reason: "error 503" },
+    { down: true, reason: "out of credits" },
+    { down: true, reason: "error 503, out of credits" },
+    undefined,
+  ]);
+});
+
+test("a primary that doesn't answer at all also hands over", async () => {
+  let calls = 0;
+  globalThis.fetch = (async () => {
+    if (++calls <= 2) throw new TypeError("fetch failed");
+    return answer("ok");
+  }) as typeof fetch;
+  assert.equal(await new Gemini([{ name: "A", key: "a" }, { name: "B", key: "b" }], 0).ask("m", "test", {}), "ok");
 });

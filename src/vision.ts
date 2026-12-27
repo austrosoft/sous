@@ -144,14 +144,32 @@ export function geminiKeys(env: VisionEnv): GeminiKey[] {
   return (["GEMINI_API_KEY_PRIMARY", "GEMINI_API_KEY"] as const).flatMap((name) => (env[name] ? [{ name, key: env[name] }] : []));
 }
 
-/** No key can be used, so trying again soon won't help: out of credits, or refused. */
-export class GeminiUnavailable extends Error {}
+/** What is wrong when the first key fails. down: no other key could take over. */
+export interface GeminiOutage {
+  down: boolean;
+  reason: string;
+}
 
-/** Asks Gemini with the first key that works, so a second one takes over when the first runs out of credits. */
+/** Every key failed. lasting: trying again soon won't help, because of credits or a refused key. */
+export class GeminiUnavailable extends Error {
+  constructor(
+    reason: string,
+    readonly lasting: boolean,
+  ) {
+    super(`Gemini isn't working (${reason})`);
+  }
+}
+
+interface KeyFailure {
+  reason: string;
+  lasting: boolean;
+}
+
+/** Asks Gemini with the first key, and with the next one if that fails for any reason. */
 export class Gemini {
-  /** Called when no key works any more, and with undefined once one does again. */
-  onProblem?: (problem: string | undefined) => void;
-  private problem?: string;
+  /** Called when an outage begins or changes, and with undefined when the first key works. */
+  onOutage?: (outage: GeminiOutage | undefined) => void;
+  private last?: string;
 
   constructor(
     private readonly keys: GeminiKey[],
@@ -162,51 +180,55 @@ export class Gemini {
   async ask(model: string, tag: string, request: object): Promise<string> {
     // Google keeps interactions by default. Photos of the kitchen aren't for keeping.
     const body = JSON.stringify({ model, store: false, ...request });
-    let empty = 0;
+    const failures: KeyFailure[] = [];
     for (const { name, key } of this.keys) {
-      let { res, error } = await this.send(key, body);
-      if (!error.credits && (res.status === 429 || res.status >= 500)) {
+      let result = await this.send(key, body);
+      if ("reason" in result && !result.lasting) {
         await new Promise((r) => setTimeout(r, this.retryMs));
-        ({ res, error } = await this.send(key, body));
+        result = await this.send(key, body);
       }
-      if (res.ok) {
-        this.report(undefined);
-        const answer = (await res.json()) as Interaction;
-        const { total_input_tokens = 0, total_output_tokens = 0, total_thought_tokens = 0 } = answer.usage ?? {};
-        console.log(`[${tag}] model=${model} key=${name} in=${total_input_tokens} out=${total_output_tokens} thought=${total_thought_tokens}`);
-        return answerText(answer);
+      if ("reason" in result) {
+        console.error(`[${tag}] ${name} failed: ${result.log}`);
+        failures.push(result);
+        continue;
       }
-      if (!error.credits && !error.refused) throw new Error(`Gemini answered ${res.status}: ${error.text}`);
-      if (error.credits) empty++;
-      console.error(`[${tag}] ${name} can't be used, ${res.status}: ${error.text}`);
+      this.report(failures.length ? { down: false, reason: failures[0].reason } : undefined);
+      const { total_input_tokens = 0, total_output_tokens = 0, total_thought_tokens = 0 } = result.answer.usage ?? {};
+      console.log(`[${tag}] model=${model} key=${name} in=${total_input_tokens} out=${total_output_tokens} thought=${total_thought_tokens}`);
+      return answerText(result.answer);
     }
-    const problem = empty ? "Gemini is out of credits" : "Gemini doesn't accept the key";
-    this.report(problem);
-    throw new GeminiUnavailable(problem);
+    const reason = [...new Set(failures.map((f) => f.reason))].join(", ");
+    this.report({ down: true, reason });
+    throw new GeminiUnavailable(reason, failures.every((f) => f.lasting));
   }
 
-  private async send(key: string, body: string) {
-    const res = await fetch(GEMINI_URL, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-goog-api-key": key, "api-revision": "2026-05-20" },
-      body,
-      signal: AbortSignal.timeout(60_000),
-    });
-    const text = res.ok ? "" : (await res.text()).slice(0, 300);
-    return {
-      res,
-      error: {
-        text,
-        credits: res.status === 402 || (res.status === 429 && /credits|prepay/i.test(text)),
-        refused: res.status === 401 || res.status === 403 || (res.status === 400 && /api key/i.test(text)),
-      },
-    };
+  private async send(key: string, body: string): Promise<{ answer: Interaction } | (KeyFailure & { log: string })> {
+    try {
+      const res = await fetch(GEMINI_URL, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-goog-api-key": key, "api-revision": "2026-05-20" },
+        body,
+        // Checks take 5 seconds at most, and the next key still needs its turn.
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (res.ok) return { answer: (await res.json()) as Interaction };
+      const text = (await res.text()).slice(0, 300);
+      const log = `${res.status}: ${text}`;
+      if (res.status === 402 || (res.status === 429 && /credits|prepay/i.test(text))) return { reason: "out of credits", lasting: true, log };
+      if (res.status === 401 || res.status === 403 || (res.status === 400 && /api key/i.test(text))) {
+        return { reason: "key not accepted", lasting: true, log };
+      }
+      return { reason: res.status === 429 ? "too many requests" : `error ${res.status}`, lasting: false, log };
+    } catch (err) {
+      return { reason: "no answer", lasting: false, log: err instanceof Error ? err.message : String(err) };
+    }
   }
 
-  private report(problem: string | undefined): void {
-    if (problem === this.problem) return;
-    this.problem = problem;
-    this.onProblem?.(problem);
+  private report(outage: GeminiOutage | undefined): void {
+    const now = JSON.stringify(outage ?? null);
+    if (now === this.last) return;
+    this.last = now;
+    this.onOutage?.(outage);
   }
 }
 

@@ -13,6 +13,7 @@ import { KITCHEN_TZ } from "./clock.js";
 import { Lockout, clientAddress, proxyTrust } from "./lockout.js";
 import { createMcpServer, fillMissingItems } from "./mcp.js";
 import { createNotifier } from "./notify.js";
+import { outageReporter } from "./outage.js";
 import { ON_TIME_MS } from "./plan.js";
 import { RecipeStore } from "./recipes.js";
 import { Store } from "./store.js";
@@ -50,10 +51,7 @@ const notify = env.NOTIFY_URL
   : undefined;
 const cameras = new Cameras();
 const gemini = new Gemini(geminiKeys(env));
-gemini.onProblem = (problem) => {
-  if (problem) board.addNotice("gemini", "gemini", `${problem}: camera watches and low token mode need it`);
-  else board.clearNotice("gemini", "gemini");
-};
+gemini.onOutage = outageReporter(board, notify);
 const vision = chooseChecker(env, gemini);
 // Low token mode: Gemini looks at the photo and Claude gets the words.
 const describe = geminiKeys(env).length ? createDescriber(gemini, "gemini-helium") : undefined;

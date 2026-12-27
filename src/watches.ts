@@ -264,8 +264,8 @@ export class Watches extends EventEmitter {
       return { at: Date.now(), verdict, text: r.sees.trim().slice(0, 200), confidence: r.confidence };
     } catch (err) {
       console.error(`[watch] ${watch.id} check failed:`, err instanceof Error ? err.message : err);
-      const blocked = err instanceof GeminiUnavailable;
-      const why = blocked ? `${err.message}.` : "the check didn't work.";
+      const blocked = err instanceof GeminiUnavailable && err.lasting;
+      const why = err instanceof GeminiUnavailable ? `${err.message}.` : "the check didn't work.";
       return { at: Date.now(), verdict: "failed", text: `Took a picture, but ${why}`, blocked: blocked || undefined };
     } finally {
       photos.first ??= small;
